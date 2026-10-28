@@ -252,3 +252,70 @@ it('rejeita envio duplicado no ciclo que cruza a virada do mes', function () {
     $res3 = $this->request('POST', '/', json_encode($novoMesAposSeis));
     expect($res3['status'])->toBe(201);
 });
+
+it('renderiza os controles da aba de analise na interface web', function () {
+    $res = $this->request('GET', '/');
+    expect($res['status'])->toBe(200)
+        ->and($res['body'])->toContain('id="tab-btn-registro"')
+        ->and($res['body'])->toContain('id="tab-btn-analise"')
+        ->and($res['body'])->toContain('id="tab-registro"')
+        ->and($res['body'])->toContain('id="tab-analise"')
+        ->and($res['body'])->toContain('id="chart-dissociacao"')
+        ->and($res['body'])->toContain('id="chart-motor"')
+        ->and($res['body'])->toContain('id="chart-ruido"')
+        ->and($res['body'])->toContain('id="chart-bio"')
+        ->and($res['body'])->toContain('id="chart-lisi"');
+});
+
+it('expoe endpoint GET /?data=1 com historico de telemetria do vault em JSON', function () {
+    // Insere registros no vault
+    $item1 = [
+        'ts' => '2026-10-25T12:00:00-03:00',
+        'neblina' => 5,
+        'aceleracao' => 8,
+        'sono' => 6.0,
+        'recado' => 'Primeiro dia'
+    ];
+    $item2 = [
+        'ts' => '2026-10-26T12:00:00-03:00',
+        'neblina' => 2,
+        'aceleracao' => 4,
+        'sono' => 8.0,
+        'recado' => 'Segundo dia'
+    ];
+
+    $this->request('POST', '/', json_encode($item1));
+    $this->request('POST', '/', json_encode($item2));
+
+    $res = $this->request('GET', '/?data=1');
+    expect($res['status'])->toBe(200);
+
+    $json = json_decode($res['body'], true);
+    expect($json)->toBeArray()
+        ->and(count($json))->toBeGreaterThanOrEqual(2);
+
+    $entry = $json[0];
+    expect($entry)->toHaveKey('ts')
+        ->and($entry)->toHaveKey('neblina');
+});
+
+it('permite filtrar endpoint de telemetria por mes especifico', function () {
+    $outubro = [
+        'ts' => '2026-10-15T10:00:00-03:00',
+        'neblina' => 3
+    ];
+    $novembro = [
+        'ts' => '2026-11-05T10:00:00-03:00',
+        'neblina' => 7
+    ];
+    $this->request('POST', '/', json_encode($outubro));
+    $this->request('POST', '/', json_encode($novembro));
+
+    $res = $this->request('GET', '/?data=1&month=2026-10');
+    expect($res['status'])->toBe(200);
+    $json = json_decode($res['body'], true);
+
+    foreach ($json as $item) {
+        expect(str_starts_with($item['ts'], '2026-10'))->toBeTrue();
+    }
+});

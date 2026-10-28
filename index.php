@@ -101,6 +101,56 @@ function find_entry_in_cycle(string $vaultDir, DateTimeInterface|string $dt): ?a
     return null;
 }
 
+/**
+ * Retorna todos os registros salvos nos arquivos .jsonl do vault ordenados por data.
+ *
+ * @param string $vaultDir
+ * @param string|null $month YYYY-MM
+ * @return array<int, array<string, mixed>>
+ */
+function get_vault_entries(string $vaultDir, ?string $month = null): array
+{
+    $entries = [];
+    if ($month !== null && preg_match('/^\d{4}-\d{2}$/', $month)) {
+        $files = [$vaultDir . "/telemetria-{$month}.jsonl"];
+    } else {
+        $files = glob($vaultDir . '/telemetria-*.jsonl') ?: [];
+        sort($files);
+    }
+
+    foreach ($files as $file) {
+        if (!file_exists($file)) {
+            continue;
+        }
+        $lines = file($file, FILE_IGNORE_NEW_LINES | FILE_SKIP_EMPTY_LINES);
+        if ($lines === false) {
+            continue;
+        }
+        foreach ($lines as $line) {
+            $data = json_decode($line, true);
+            if (is_array($data) && !empty($data['ts'])) {
+                $entries[] = $data;
+            }
+        }
+    }
+
+    usort($entries, function ($a, $b) {
+        return strcmp((string)($a['ts'] ?? ''), (string)($b['ts'] ?? ''));
+    });
+
+    return $entries;
+}
+
+// 0. Endpoint de Dados para a Aba de Análise (GET /?data=1)
+if (isset($_GET['data'])) {
+    header('Content-Type: application/json; charset=utf-8');
+    header('Cache-Control: private, no-cache');
+    $month = isset($_GET['month']) ? (string)$_GET['month'] : null;
+    $entries = get_vault_entries(VAULT_DIR, $month);
+    echo json_encode($entries, JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE);
+    exit;
+}
+
 // 1. Ícone PWA (SVG nativo com cache longo)
 if (isset($_GET['icon'])) {
     header('Content-Type: image/svg+xml; charset=utf-8');
@@ -141,7 +191,7 @@ if (isset($_GET['sw'])) {
     header('Content-Type: application/javascript; charset=utf-8');
     header('Service-Worker-Allowed: /');
     ?>
-    const CACHE = 'biruta-v2';
+    const CACHE = 'biruta-v3';
     const PRECACHE_URLS = ['./', '?manifest=1', '?icon=1'];
 
     self.addEventListener('install', e => {
@@ -327,14 +377,19 @@ $vRecado = (string)($postedData['recado'] ?? '');
             --card: #161b22;
             --border: #30363d;
             --text: #c9d1d9;
+            --text-dim: #8b949e;
             --accent: #ec4899;
             --ok: #2ea043;
             --warn: #d29922;
+            --err: #f85149;
+            --blue: #58a6ff;
+            --purple: #a371f7;
+            --orange: #f0883e;
         }
         * { box-sizing: border-box; margin: 0; padding: 0; font-family: ui-monospace, SFMono-Regular, Consolas, monospace; }
-        body { background: var(--bg); color: var(--text); padding: 14px; max-width: 480px; margin: 0 auto; }
+        body { background: var(--bg); color: var(--text); padding: 14px; max-width: 500px; margin: 0 auto; }
         header { display: flex; justify-content: space-between; align-items: center; margin-bottom: 12px; }
-        h1 { font-size: 1rem; color: var(--accent); letter-spacing: 0.05em; }
+        h1 { font-size: 1.05rem; color: var(--accent); letter-spacing: 0.05em; font-weight: bold; }
         #queue-badge { font-size: 0.75rem; padding: 3px 8px; border-radius: 4px; background: var(--card); border: 1px solid var(--border); }
         .banner-posted { background: rgba(46, 160, 67, 0.15); border: 1px solid var(--ok); color: #7ee787; padding: 10px; border-radius: 6px; font-size: 0.85rem; text-align: center; margin-bottom: 12px; }
         .panel { background: var(--card); border: 1px solid var(--border); border-radius: 8px; padding: 12px; margin-bottom: 12px; }
@@ -346,22 +401,63 @@ $vRecado = (string)($postedData['recado'] ?? '');
         input[type="number"] { width: 76px; background: var(--bg); border: 1px solid var(--border); color: var(--text); padding: 6px; border-radius: 4px; text-align: right; font-size: 0.9rem; }
         input[type="checkbox"] { width: 22px; height: 22px; accent-color: var(--accent); }
         textarea { width: 100%; background: var(--bg); border: 1px solid var(--border); color: var(--text); padding: 8px; border-radius: 4px; font-size: 0.85rem; resize: vertical; min-height: 54px; margin-top: 8px; }
-        button { width: 100%; background: var(--accent); color: #fff; border: none; padding: 14px; border-radius: 8px; font-size: 0.95rem; font-weight: bold; cursor: pointer; }
-        button:active { opacity: 0.85; }
-        button:disabled { opacity: 0.6; cursor: not-allowed; background: var(--card); border: 1px solid var(--border); color: #8b949e; }
+        button.action-btn { width: 100%; background: var(--accent); color: #fff; border: none; padding: 14px; border-radius: 8px; font-size: 0.95rem; font-weight: bold; cursor: pointer; }
+        button.action-btn:active { opacity: 0.85; }
+        button.action-btn:disabled { opacity: 0.6; cursor: not-allowed; background: var(--card); border: 1px solid var(--border); color: #8b949e; }
         #toast { text-align: center; font-size: 0.8rem; margin-top: 8px; min-height: 1.2em; }
+
+        /* Abas */
+        .tab-nav { display: flex; gap: 8px; margin-bottom: 14px; }
+        .tab-btn { flex: 1; padding: 10px; border-radius: 6px; background: var(--card); border: 1px solid var(--border); color: var(--text-dim); font-weight: bold; font-size: 0.9rem; cursor: pointer; text-align: center; }
+        .tab-btn.active { background: rgba(236, 72, 153, 0.15); border-color: var(--accent); color: var(--accent); }
+        .tab-content { display: none; }
+        .tab-content.active { display: block; }
+
+        /* Controles de Análise */
+        .filter-bar { display: flex; justify-content: space-between; align-items: center; margin-bottom: 12px; }
+        .period-group { display: flex; gap: 4px; }
+        .period-btn { background: var(--card); border: 1px solid var(--border); color: var(--text-dim); padding: 5px 10px; border-radius: 4px; font-size: 0.78rem; cursor: pointer; }
+        .period-btn.active { background: rgba(236, 72, 153, 0.25); border-color: var(--accent); color: #fff; }
+
+        /* KPIs */
+        .kpi-grid { display: grid; grid-template-columns: repeat(2, 1fr); gap: 8px; margin-bottom: 12px; }
+        .kpi-card { background: var(--card); border: 1px solid var(--border); border-radius: 6px; padding: 10px; text-align: center; }
+        .kpi-val { font-size: 1.25rem; font-weight: bold; color: var(--accent); margin-top: 3px; }
+        .kpi-lbl { font-size: 0.7rem; color: var(--text-dim); text-transform: uppercase; letter-spacing: 0.05em; }
+
+        /* Gráficos */
+        .chart-box { background: var(--card); border: 1px solid var(--border); border-radius: 8px; padding: 12px; margin-bottom: 12px; }
+        .chart-title { font-size: 0.85rem; font-weight: bold; color: #fff; margin-bottom: 4px; }
+        .chart-desc { font-size: 0.7rem; color: var(--text-dim); margin-bottom: 8px; }
+        .chart-legend { display: flex; gap: 10px; font-size: 0.72rem; flex-wrap: wrap; margin-bottom: 8px; }
+        .legend-item { display: flex; align-items: center; gap: 4px; }
+        .legend-dot { width: 9px; height: 9px; border-radius: 2px; }
+        .chart-container { width: 100%; min-height: 120px; overflow-x: auto; }
+        svg.chart-svg { width: 100%; height: 130px; display: block; }
+        .chart-empty { text-align: center; color: var(--text-dim); font-size: 0.8rem; padding: 30px 0; }
+
+        /* Mural */
+        .mural-card { border-left: 3px solid var(--accent); background: rgba(13, 17, 23, 0.7); padding: 8px 10px; border-radius: 0 4px 4px 0; margin-bottom: 8px; font-size: 0.82rem; }
+        .mural-meta { display: flex; justify-content: space-between; font-size: 0.7rem; color: var(--text-dim); margin-bottom: 4px; }
+        .mural-text { white-space: pre-wrap; word-break: break-word; color: #e6edf3; }
     </style>
 </head>
 <body>
 
 <header>
-    <h1>TELEMETRIA</h1>
+    <h1>BIRUTA</h1>
     <div style="display: flex; gap: 8px; align-items: center;">
         <button id="install-btn" type="button" style="display: none; padding: 4px 8px; font-size: 0.75rem; width: auto; background: var(--card); border: 1px solid var(--accent); color: var(--accent); border-radius: 4px;">Instalar App</button>
         <span id="queue-badge">Fila: 0</span>
     </div>
 </header>
 
+<div class="tab-nav">
+    <button type="button" id="tab-btn-registro" class="tab-btn active" onclick="switchTab('registro')">Registro</button>
+    <button type="button" id="tab-btn-analise" class="tab-btn" onclick="switchTab('analise')">Análise</button>
+</div>
+
+<div id="tab-registro" class="tab-content active">
 <form id="telemetry-form">
     <?php if ($alreadyPosted): ?>
     <div class="banner-posted">
@@ -434,11 +530,120 @@ $vRecado = (string)($postedData['recado'] ?? '');
         <textarea id="recado" placeholder="Recado para a Natasha..." <?= $alreadyPosted ? 'disabled' : '' ?>><?= htmlspecialchars($vRecado) ?></textarea>
     </div>
 
-    <button type="submit" id="submit-btn" <?= $alreadyPosted ? 'disabled' : '' ?>>
+    <button type="submit" id="submit-btn" class="action-btn" <?= $alreadyPosted ? 'disabled' : '' ?>>
         <?= $alreadyPosted ? '✓ Telemetria de hoje já enviada' : 'GRAVAR' ?>
     </button>
     <div id="toast"></div>
 </form>
+</div>
+
+<div id="tab-analise" class="tab-content">
+    <div class="filter-bar">
+        <span style="font-size: 0.78rem; color: var(--text-dim); text-transform: uppercase;">Período:</span>
+        <div class="period-group">
+            <button type="button" class="period-btn" data-days="7" onclick="setPeriod(7, this)">7d</button>
+            <button type="button" class="period-btn active" data-days="30" onclick="setPeriod(30, this)">30d</button>
+            <button type="button" class="period-btn" data-days="0" onclick="setPeriod(0, this)">Tudo</button>
+        </div>
+    </div>
+
+    <!-- KPIs -->
+    <div class="kpi-grid">
+        <div class="kpi-card">
+            <div class="kpi-lbl">Sono Médio</div>
+            <div class="kpi-val" id="kpi-sono">--</div>
+        </div>
+        <div class="kpi-card">
+            <div class="kpi-lbl">FC Média</div>
+            <div class="kpi-val" id="kpi-fc">--</div>
+        </div>
+        <div class="kpi-card">
+            <div class="kpi-lbl">Apagões</div>
+            <div class="kpi-val" id="kpi-apagao">0</div>
+        </div>
+        <div class="kpi-card">
+            <div class="kpi-lbl">Crises / Ruptura</div>
+            <div class="kpi-val" id="kpi-ruptura">0</div>
+        </div>
+    </div>
+
+    <!-- 1. Carga Dissociativa -->
+    <div class="chart-box">
+        <div class="chart-header">
+            <span class="chart-title">Carga Dissociativa & Continuidade</span>
+        </div>
+        <div class="chart-desc">Desrealização (Neblina) e despersonalização (Pilota), com cortes de amnésia (linhas tracejadas vermelhas).</div>
+        <div class="chart-legend">
+            <span class="legend-item"><span class="legend-dot" style="background:#a371f7;"></span> Neblina</span>
+            <span class="legend-item"><span class="legend-dot" style="background:#58a6ff;"></span> Pilota Remota</span>
+            <span class="legend-item"><span class="legend-dot" style="background:#f85149;"></span> Apagão</span>
+        </div>
+        <div class="chart-container" id="chart-dissociacao"></div>
+    </div>
+
+    <!-- 2. Taquipsiquismo vs Hiperfoco -->
+    <div class="chart-box">
+        <div class="chart-header">
+            <span class="chart-title">Giro do Motor vs Contenção</span>
+        </div>
+        <div class="chart-desc">Velocidade mental vs foco camisa de força e bug temporal de 'Morrer Amanhã'.</div>
+        <div class="chart-legend">
+            <span class="legend-item"><span class="legend-dot" style="background:#f0883e;"></span> Aceleração</span>
+            <span class="legend-item"><span class="legend-dot" style="background:#3fb950;"></span> Hiperfoco</span>
+            <span class="legend-item"><span class="legend-dot" style="background:#f85149;"></span> Morrer Amanhã</span>
+        </div>
+        <div class="chart-container" id="chart-motor"></div>
+    </div>
+
+    <!-- 3. Matriz de Ruído Mental -->
+    <div class="chart-box">
+        <div class="chart-header">
+            <span class="chart-title">Ruído Interno: Natasha vs Multidão</span>
+        </div>
+        <div class="chart-desc">Dispersão de estados mentais: Fluxo transparente (TDAH/TEA) vs Intrusão hipervigilante opaca.</div>
+        <div class="chart-legend">
+            <span class="legend-item"><span class="legend-dot" style="background:#ec4899;"></span> Último Ciclo</span>
+            <span class="legend-item"><span class="legend-dot" style="background:#58a6ff;"></span> Ciclos Anteriores</span>
+        </div>
+        <div class="chart-container" id="chart-ruido"></div>
+    </div>
+
+    <!-- 4. Sensores Biológicos -->
+    <div class="chart-box">
+        <div class="chart-header">
+            <span class="chart-title">Termostato Biológico (Sono x FC)</span>
+        </div>
+        <div class="chart-desc">Horas de sono (barras azuis) e pulso adrenérgico de repouso (linha vermelha).</div>
+        <div class="chart-legend">
+            <span class="legend-item"><span class="legend-dot" style="background:#58a6ff;"></span> Sono (h)</span>
+            <span class="legend-item"><span class="legend-dot" style="background:#f85149;"></span> FC (bpm)</span>
+        </div>
+        <div class="chart-container" id="chart-bio"></div>
+    </div>
+
+    <!-- 5. Eixo Lisi -->
+    <div class="chart-box">
+        <div class="chart-header">
+            <span class="chart-title">Eixo Lisi (Sintonia, Atrito & Ruptura)</span>
+        </div>
+        <div class="chart-desc">Conexão afetiva vs fricção relacional, com disparos de impulso de término.</div>
+        <div class="chart-legend">
+            <span class="legend-item"><span class="legend-dot" style="background:#3fb950;"></span> Sintonia</span>
+            <span class="legend-item"><span class="legend-dot" style="background:#f0883e;"></span> Atrito</span>
+            <span class="legend-item"><span class="legend-dot" style="background:#f85149;"></span> Crise / Ruptura</span>
+        </div>
+        <div class="chart-container" id="chart-lisi"></div>
+    </div>
+
+    <!-- Mural de Recados -->
+    <div class="chart-box">
+        <div class="chart-header">
+            <span class="chart-title">Diário & Recados para a Natasha</span>
+        </div>
+        <div class="chart-desc">Dimensão narrativa dos ciclos com anotações.</div>
+        <div id="mural-recados"></div>
+    </div>
+</div>
 
 <script>
 const STORAGE_KEY = 'lumen_telemetry_queue';
@@ -584,6 +789,373 @@ window.addEventListener('load', () => {
         navigator.serviceWorker.register('?sw=1', { scope: './' });
     }
 });
+
+// ============================================================================
+// LÓGICA DA ABA DE ANÁLISE E RENDERIZAÇÃO DE GRÁFICOS SVG
+// ============================================================================
+let currentPeriodDays = 30;
+let cachedEntries = [];
+
+function switchTab(tab) {
+    const isReg = (tab === 'registro');
+    document.getElementById('tab-btn-registro').classList.toggle('active', isReg);
+    document.getElementById('tab-btn-analise').classList.toggle('active', !isReg);
+    document.getElementById('tab-registro').classList.toggle('active', isReg);
+    document.getElementById('tab-analise').classList.toggle('active', !isReg);
+
+    if (!isReg) {
+        loadAnalysisData();
+    }
+}
+
+function setPeriod(days, btn) {
+    currentPeriodDays = days;
+    document.querySelectorAll('.period-btn').forEach(b => b.classList.remove('active'));
+    if (btn) btn.classList.add('active');
+    renderAllCharts();
+}
+
+async function loadAnalysisData() {
+    try {
+        const rawLocal = localStorage.getItem('biruta_cached_vault');
+        if (rawLocal) {
+            cachedEntries = JSON.parse(rawLocal);
+            renderAllCharts();
+        }
+    } catch (e) {}
+
+    try {
+        const res = await fetch('./?data=1');
+        if (res.ok) {
+            const data = await res.json();
+            if (Array.isArray(data)) {
+                cachedEntries = data;
+                localStorage.setItem('biruta_cached_vault', JSON.stringify(data));
+                renderAllCharts();
+            }
+        }
+    } catch (e) {
+        // Modo offline mantido via cache local
+    }
+}
+
+function getFilteredData() {
+    if (!currentPeriodDays || currentPeriodDays <= 0) return cachedEntries;
+    const now = Date.now();
+    const cutoff = now - (currentPeriodDays * 24 * 60 * 60 * 1000);
+    return cachedEntries.filter(e => {
+        const t = new Date(e.ts).getTime();
+        return !isNaN(t) && t >= cutoff;
+    });
+}
+
+function renderAllCharts() {
+    const data = getFilteredData();
+
+    // Atualização de KPIs
+    const kpiSono = document.getElementById('kpi-sono');
+    const kpiFc = document.getElementById('kpi-fc');
+    const kpiApagao = document.getElementById('kpi-apagao');
+    const kpiRuptura = document.getElementById('kpi-ruptura');
+
+    if (!data || data.length === 0) {
+        if (kpiSono) kpiSono.textContent = '--';
+        if (kpiFc) kpiFc.textContent = '--';
+        if (kpiApagao) kpiApagao.textContent = '0';
+        if (kpiRuptura) kpiRuptura.textContent = '0';
+
+        const emptyMsg = '<div class="chart-empty">Nenhum dado registrado para este período.</div>';
+        ['chart-dissociacao', 'chart-motor', 'chart-ruido', 'chart-bio', 'chart-lisi', 'mural-recados'].forEach(id => {
+            const el = document.getElementById(id);
+            if (el) el.innerHTML = emptyMsg;
+        });
+        return;
+    }
+
+    let sumSono = 0, countSono = 0;
+    let sumFc = 0, countFc = 0;
+    let totalApagao = 0;
+    let totalRuptura = 0;
+
+    data.forEach(d => {
+        if (d.sono !== undefined && d.sono > 0) { sumSono += Number(d.sono); countSono++; }
+        if (d.fc !== undefined && d.fc > 0) { sumFc += Number(d.fc); countFc++; }
+        if (d.apagao) totalApagao++;
+        if (d.lisi_ruptura) totalRuptura++;
+    });
+
+    if (kpiSono) kpiSono.textContent = countSono > 0 ? (sumSono / countSono).toFixed(1) + 'h' : '--';
+    if (kpiFc) kpiFc.textContent = countFc > 0 ? Math.round(sumFc / countFc) + ' bpm' : '--';
+    if (kpiApagao) kpiApagao.textContent = String(totalApagao);
+    if (kpiRuptura) kpiRuptura.textContent = String(totalRuptura);
+
+    // 1. Carga Dissociativa
+    renderLineChart('chart-dissociacao', data, [
+        { key: 'neblina', color: '#a371f7' },
+        { key: 'pilota_remota', color: '#58a6ff' }
+    ], [{ key: 'apagao', color: '#f85149' }], 10);
+
+    // 2. Giro do Motor
+    renderLineChart('chart-motor', data, [
+        { key: 'aceleracao', color: '#f0883e' },
+        { key: 'hiperfoco', color: '#3fb950' },
+        { key: 'morrer_amanha', color: '#f85149' }
+    ], [], 10);
+
+    // 3. Matriz de Ruído
+    renderScatterRuido('chart-ruido', data);
+
+    // 4. Sensores Biológicos
+    renderBioChart('chart-bio', data);
+
+    // 5. Eixo Lisi
+    renderLineChart('chart-lisi', data, [
+        { key: 'lisi_sintonia', color: '#3fb950' },
+        { key: 'lisi_atrito', color: '#f0883e' }
+    ], [{ key: 'lisi_ruptura', color: '#f85149' }], 10);
+
+    // 6. Mural de Recados
+    renderMural('mural-recados', data);
+}
+
+function formatDateLabel(iso) {
+    if (!iso) return '';
+    const d = new Date(iso);
+    if (isNaN(d.getTime())) return '';
+    const pad = n => String(n).padStart(2, '0');
+    return pad(d.getDate()) + '/' + pad(d.getMonth() + 1);
+}
+
+function renderLineChart(containerId, data, series, flags, yMax = 10) {
+    const container = document.getElementById(containerId);
+    if (!container) return;
+
+    const w = 340, h = 120;
+    const padLeft = 24, padRight = 14, padTop = 10, padBottom = 20;
+    const plotW = w - padLeft - padRight;
+    const plotH = h - padTop - padBottom;
+    const n = data.length;
+
+    let svg = `<svg viewBox="0 0 ${w} ${h}" class="chart-svg">`;
+
+    // Linhas de grade
+    [0, 5, 10].forEach(val => {
+        const y = padTop + plotH - (val / yMax) * plotH;
+        svg += `<line x1="${padLeft}" y1="${y}" x2="${w - padRight}" y2="${y}" stroke="#30363d" stroke-dasharray="2,2" stroke-width="1"/>`;
+        svg += `<text x="${padLeft - 4}" y="${y + 3}" fill="#8b949e" font-size="8" text-anchor="end">${val}</text>`;
+    });
+
+    // Marcadores verticais de flags (Apagão / Ruptura)
+    if (flags && flags.length > 0) {
+        flags.forEach(f => {
+            data.forEach((d, i) => {
+                if (d[f.key]) {
+                    const x = padLeft + (n > 1 ? (i / (n - 1)) * plotW : plotW / 2);
+                    svg += `<line x1="${x}" y1="${padTop}" x2="${x}" y2="${padTop + plotH}" stroke="${f.color}" stroke-dasharray="3,3" stroke-width="1.5"/>`;
+                    svg += `<circle cx="${x}" cy="${padTop + 4}" r="3" fill="${f.color}"/>`;
+                }
+            });
+        });
+    }
+
+    // Séries de linha
+    series.forEach(s => {
+        const points = [];
+        data.forEach((d, i) => {
+            const val = Number(d[s.key] ?? 0);
+            const x = padLeft + (n > 1 ? (i / (n - 1)) * plotW : plotW / 2);
+            const y = padTop + plotH - (Math.min(yMax, Math.max(0, val)) / yMax) * plotH;
+            points.push(`${x.toFixed(1)},${y.toFixed(1)}`);
+        });
+
+        if (points.length > 0) {
+            svg += `<polyline fill="none" stroke="${s.color}" stroke-width="2" stroke-linejoin="round" points="${points.join(' ')}"/>`;
+            // Pontos
+            data.forEach((d, i) => {
+                const val = Number(d[s.key] ?? 0);
+                const x = padLeft + (n > 1 ? (i / (n - 1)) * plotW : plotW / 2);
+                const y = padTop + plotH - (Math.min(yMax, Math.max(0, val)) / yMax) * plotH;
+                svg += `<circle cx="${x.toFixed(1)}" cy="${y.toFixed(1)}" r="2.5" fill="${s.color}"/>`;
+            });
+        }
+    });
+
+    // Rótulos de data no eixo X
+    const step = Math.max(1, Math.floor(n / 5));
+    for (let i = 0; i < n; i += step) {
+        const x = padLeft + (n > 1 ? (i / (n - 1)) * plotW : plotW / 2);
+        svg += `<text x="${x}" y="${h - 4}" fill="#8b949e" font-size="8" text-anchor="middle">${formatDateLabel(data[i].ts)}</text>`;
+    }
+
+    svg += '</svg>';
+    container.innerHTML = svg;
+}
+
+function renderScatterRuido(containerId, data) {
+    const container = document.getElementById(containerId);
+    if (!container) return;
+
+    const w = 340, h = 140;
+    const padLeft = 28, padRight = 14, padTop = 12, padBottom = 22;
+    const plotW = w - padLeft - padRight;
+    const plotH = h - padTop - padBottom;
+
+    let svg = `<svg viewBox="0 0 ${w} ${h}" class="chart-svg">`;
+
+    // Quadrantes (centro em 5, 5)
+    const midX = padLeft + plotW / 2;
+    const midY = padTop + plotH / 2;
+
+    svg += `<rect x="${padLeft}" y="${padTop}" width="${plotW}" height="${plotH}" fill="rgba(22, 27, 34, 0.4)" stroke="#30363d" stroke-width="1"/>`;
+    svg += `<line x1="${midX}" y1="${padTop}" x2="${midX}" y2="${padTop + plotH}" stroke="#30363d" stroke-dasharray="2,2"/>`;
+    svg += `<line x1="${padLeft}" y1="${midY}" x2="${padLeft + plotW}" y2="${midY}" stroke="#30363d" stroke-dasharray="2,2"/>`;
+
+    // Rótulos dos quadrantes
+    svg += `<text x="${padLeft + 4}" y="${padTop + 10}" fill="#8b949e" font-size="7">Cerco Opaco</text>`;
+    svg += `<text x="${w - padRight - 4}" y="${padTop + 10}" fill="#f85149" font-size="7" text-anchor="end">Sobrecarga Crítica</text>`;
+    svg += `<text x="${padLeft + 4}" y="${padTop + plotH - 4}" fill="#8b949e" font-size="7">Silêncio</text>`;
+    svg += `<text x="${w - padRight - 4}" y="${padTop + plotH - 4}" fill="#58a6ff" font-size="7" text-anchor="end">Fluxo Criativo</text>`;
+
+    // Eixos
+    svg += `<text x="${midX}" y="${h - 4}" fill="#8b949e" font-size="8" text-anchor="middle">Multidão (TDAH/TEA) →</text>`;
+    svg += `<text x="8" y="${midY}" fill="#8b949e" font-size="8" text-anchor="middle" transform="rotate(-90 8 ${midY})">Natasha →</text>`;
+
+    // Pontos
+    data.forEach((d, i) => {
+        const xVal = Number(d.multidao ?? 0);
+        const yVal = Number(d.natasha ?? 0);
+        const cx = padLeft + (xVal / 10) * plotW;
+        const cy = padTop + plotH - (yVal / 10) * plotH;
+        const isLatest = (i === data.length - 1);
+
+        if (isLatest) {
+            svg += `<circle cx="${cx.toFixed(1)}" cy="${cy.toFixed(1)}" r="6" fill="rgba(236, 72, 153, 0.3)"/>`;
+            svg += `<circle cx="${cx.toFixed(1)}" cy="${cy.toFixed(1)}" r="3.5" fill="#ec4899" stroke="#fff" stroke-width="1.5"/>`;
+        } else {
+            svg += `<circle cx="${cx.toFixed(1)}" cy="${cy.toFixed(1)}" r="2.8" fill="#58a6ff" opacity="0.6"/>`;
+        }
+    });
+
+    svg += '</svg>';
+    container.innerHTML = svg;
+}
+
+function renderBioChart(containerId, data) {
+    const container = document.getElementById(containerId);
+    if (!container) return;
+
+    const w = 340, h = 120;
+    const padLeft = 24, padRight = 28, padTop = 10, padBottom = 20;
+    const plotW = w - padLeft - padRight;
+    const plotH = h - padTop - padBottom;
+    const n = data.length;
+
+    let svg = `<svg viewBox="0 0 ${w} ${h}" class="chart-svg">`;
+
+    // Grade do Sono (0..12h)
+    [0, 6, 12].forEach(val => {
+        const y = padTop + plotH - (val / 12) * plotH;
+        svg += `<line x1="${padLeft}" y1="${y}" x2="${w - padRight}" y2="${y}" stroke="#30363d" stroke-dasharray="2,2" stroke-width="1"/>`;
+        svg += `<text x="${padLeft - 4}" y="${y + 3}" fill="#58a6ff" font-size="8" text-anchor="end">${val}h</text>`;
+    });
+
+    // Rótulos de FC no lado direito (40..120 bpm)
+    [50, 80, 110].forEach(val => {
+        const y = padTop + plotH - ((val - 40) / 80) * plotH;
+        svg += `<text x="${w - padRight + 4}" y="${y + 3}" fill="#f85149" font-size="8" text-anchor="start">${val}</text>`;
+    });
+
+    // Barras de Sono
+    const barWidth = Math.max(3, Math.min(14, (plotW / n) * 0.55));
+    data.forEach((d, i) => {
+        const sono = Number(d.sono ?? 0);
+        const x = padLeft + (n > 1 ? (i / (n - 1)) * plotW : plotW / 2) - barWidth / 2;
+        const barH = (Math.min(12, Math.max(0, sono)) / 12) * plotH;
+        const y = padTop + plotH - barH;
+        svg += `<rect x="${x.toFixed(1)}" y="${y.toFixed(1)}" width="${barWidth.toFixed(1)}" height="${barH.toFixed(1)}" rx="1.5" fill="rgba(88, 166, 255, 0.45)" stroke="#58a6ff" stroke-width="1"/>`;
+    });
+
+    // Linha de FC (40 a 120 bpm)
+    const fcPoints = [];
+    data.forEach((d, i) => {
+        const fc = Number(d.fc ?? 0);
+        if (fc > 0) {
+            const x = padLeft + (n > 1 ? (i / (n - 1)) * plotW : plotW / 2);
+            const clampedFc = Math.min(120, Math.max(40, fc));
+            const y = padTop + plotH - ((clampedFc - 40) / 80) * plotH;
+            fcPoints.push(`${x.toFixed(1)},${y.toFixed(1)}`);
+        }
+    });
+
+    if (fcPoints.length > 0) {
+        svg += `<polyline fill="none" stroke="#f85149" stroke-width="1.8" stroke-linejoin="round" points="${fcPoints.join(' ')}"/>`;
+        data.forEach((d, i) => {
+            const fc = Number(d.fc ?? 0);
+            if (fc > 0) {
+                const x = padLeft + (n > 1 ? (i / (n - 1)) * plotW : plotW / 2);
+                const clampedFc = Math.min(120, Math.max(40, fc));
+                const y = padTop + plotH - ((clampedFc - 40) / 80) * plotH;
+                svg += `<circle cx="${x.toFixed(1)}" cy="${y.toFixed(1)}" r="2.2" fill="#f85149"/>`;
+            }
+        });
+    }
+
+    // Datas no rodapé
+    const step = Math.max(1, Math.floor(n / 5));
+    for (let i = 0; i < n; i += step) {
+        const x = padLeft + (n > 1 ? (i / (n - 1)) * plotW : plotW / 2);
+        svg += `<text x="${x}" y="${h - 4}" fill="#8b949e" font-size="8" text-anchor="middle">${formatDateLabel(data[i].ts)}</text>`;
+    }
+
+    svg += '</svg>';
+    container.innerHTML = svg;
+}
+
+function renderMural(containerId, data) {
+    const container = document.getElementById(containerId);
+    if (!container) return;
+
+    const entriesWithNotes = data
+        .filter(d => d.recado && d.recado.trim().length > 0)
+        .slice()
+        .reverse();
+
+    if (entriesWithNotes.length === 0) {
+        container.innerHTML = '<div class="chart-empty" style="padding: 15px 0;">Nenhum recado registrado no período.</div>';
+        return;
+    }
+
+    let html = '';
+    entriesWithNotes.forEach(d => {
+        const dt = new Date(d.ts);
+        const dateStr = !isNaN(dt.getTime()) ? dt.toLocaleDateString('pt-BR', { day: '2-digit', month: 'short', hour: '2-digit', minute: '2-digit' }) : (d.ts || '');
+        const metaTags = [];
+        if (d.neblina !== undefined) metaTags.push(`Neb: ${d.neblina}`);
+        if (d.aceleracao !== undefined) metaTags.push(`Acel: ${d.aceleracao}`);
+        if (d.natasha !== undefined) metaTags.push(`Nat: ${d.natasha}`);
+        if (d.lisi_ruptura) metaTags.push('⚠️ Ruptura');
+        if (d.apagao) metaTags.push('⚡ Apagão');
+
+        html += `<div class="mural-card">
+            <div class="mural-meta">
+                <span>${dateStr}</span>
+                <span>${metaTags.join(' • ')}</span>
+            </div>
+            <div class="mural-text">${escapeHtml(d.recado)}</div>
+        </div>`;
+    });
+
+    container.innerHTML = html;
+}
+
+function escapeHtml(str) {
+    return String(str || '')
+        .replace(/&/g, '&amp;')
+        .replace(/</g, '&lt;')
+        .replace(/>/g, '&gt;')
+        .replace(/"/g, '&quot;')
+        .replace(/'/g, '&#039;');
+}
 </script>
 </body>
 </html>
