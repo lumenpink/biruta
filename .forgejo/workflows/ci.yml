@@ -14,10 +14,14 @@ concurrency:
 jobs:
   test:
     name: "PHP — Tests & Lint"
-    runs-on: native
+    runs-on: ubuntu-latest
+    container:
+      image: gambi.2lp.in/lumen/gost-ci-php:latest
     steps:
       - name: "Checkout"
-        uses: actions/checkout@v4
+        uses: https://github.com/actions/checkout@v4
+        with:
+          fetch-depth: 0
 
       - name: "PHP Syntax Check"
         run: php -l index.php
@@ -36,12 +40,12 @@ jobs:
 
   build-and-deploy-docker:
     name: "Container — Build & Sovereign CD (obizero)"
-    runs-on: native
+    runs-on: ubuntu-latest
     needs: [test]
     if: (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v')) && github.event_name == 'push'
     steps:
       - name: "Checkout"
-        uses: actions/checkout@v4
+        uses: https://github.com/actions/checkout@v4
 
       - name: "Build Docker Image"
         run: |
@@ -52,7 +56,7 @@ jobs:
       - name: "Deploy to obizero"
         run: |
           echo "-> Atualizando container biruta na stack local..."
-          docker compose -f /home/lumen/stacks/biruta/compose.yaml up -d --no-build biruta
+          docker compose -f ./compose.yaml up -d --no-build biruta
 
           echo "-> Verificando estabilidade do container biruta (polling 15s)..."
           SUCCESS=0
@@ -70,7 +74,7 @@ jobs:
             echo '✘ [FALHA] Container biruta não estabilizou! Acionando Rollback...'
             if [ -n "$OLD_IMAGE_ID" ]; then
               docker tag "$OLD_IMAGE_ID" biruta:latest
-              docker compose -f /home/lumen/stacks/biruta/compose.yaml up -d --no-build biruta
+              docker compose -f ./compose.yaml up -d --no-build biruta
               echo '✔ Rollback concluído.'
             fi
             exit 1
