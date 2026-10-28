@@ -1,0 +1,15 @@
+services:
+  biruta:
+    image: gambi.2lp.in/lumen/gost-ci-php:latest
+    container_name: biruta
+    restart: unless-stopped
+    user: "1000:1000"
+    working_dir: /app
+    volumes:
+      - .:/app
+      - /home/lumen/obsidian:/vault:rw
+    environment:
+      - VAULT_DIR=/vault
+    command: ["php", "-S", "0.0.0.0:8000", "-t", "/app"]
+    ports:
+      - "8000:8000"

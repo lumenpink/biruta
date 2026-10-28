@@ -1,0 +1,28 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  check-and-test:
+    name: "PHP Tests & GOST Audit"
+    runs-on: native
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: "PHP Syntax Check"
+        run: php -l index.php
+
+      - name: "Install Dependencies"
+        run: composer install --prefer-dist --no-interaction
+
+      - name: "Run Pest Tests"
+        run: ./vendor/bin/pest
+
+      - name: "GOST Compliance Audit"
+        run: |
+          if command -v cccp >/dev/null 2>&1; then
+            cccp check --strict
+          fi

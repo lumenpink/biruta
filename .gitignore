@@ -1,0 +1,19 @@
+# Dependências e compilação
+/target/
+/vendor/
+/node_modules/
+/dist/
+/build/
+
+# Caches e arquivos temporários
+.cache/
+.phpunit.cache/
+*.tmp
+*.log
+.DS_Store
+
+# Diretório local de dados/vault
+/vault_telemetria/
+
+# Metadados de agentes locais
+.antigravity/

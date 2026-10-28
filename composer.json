@@ -1,0 +1,36 @@
+{
+    "name": "lumen/biruta",
+    "description": "Biruta - Telemetria PWA pessoal e ingestão contínua para o Obsidian Vault",
+    "type": "project",
+    "license": "GPL-3.0-or-later",
+    "authors": [
+        {
+            "name": "Lumen Pink",
+            "email": "hi@lumen.pink"
+        }
+    ],
+    "autoload": {
+        "psr-4": {
+            "Biruta\\": "src/"
+        }
+    },
+    "autoload-dev": {
+        "psr-4": {
+            "Tests\\": "tests/"
+        }
+    },
+    "require": {
+        "php": ">=8.2"
+    },
+    "require-dev": {
+        "pestphp/pest": "^3.0 || ^2.34"
+    },
+    "scripts": {
+        "test": "./vendor/bin/pest"
+    },
+    "config": {
+        "allow-plugins": {
+            "pestphp/pest-plugin": true
+        }
+    }
+}
