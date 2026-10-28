@@ -66,6 +66,8 @@ abstract class TestCase extends BaseTestCase
         $url = 'http://127.0.0.1:' . self::$port . $path;
         $ch = curl_init($url);
         curl_setopt($ch, CURLOPT_RETURNTRANSFER, true);
+        curl_setopt($ch, CURLOPT_PROXY, '');
+        curl_setopt($ch, CURLOPT_NOPROXY, '*');
         curl_setopt($ch, CURLOPT_CUSTOMREQUEST, $method);
 
         if ($body !== null) {

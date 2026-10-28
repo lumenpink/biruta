@@ -8,6 +8,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Fixed
+- Bypass de proxy no cURL do TestCase para execução estável em CI (#6).
 - Compatibilização do workflow de CI/CD com o baquara-runner (`ubuntu-latest`) e container PHP (#5).
 
 ### Added
