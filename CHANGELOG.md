@@ -8,4 +8,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
-- Inicialização do repositório em conformidade com o padrão GOST.
+- Bloqueio de telemetria duplicada no ciclo diário das 06h às 06h com HTTP 409 e reflexo visual (#4).
+- Conformidade PWA completa com manifesto, ícone SVG e service worker offline-first (#3).
+- Dockerfile com FrankenPHP, Caddyfile e esteira de CI/CD soberana em Forgejo (#2).
+- Inicialização do repositório em conformidade com o padrão GOST Lilya (#1).
