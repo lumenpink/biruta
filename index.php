@@ -141,7 +141,7 @@ if (isset($_GET['sw'])) {
     header('Content-Type: application/javascript; charset=utf-8');
     header('Service-Worker-Allowed: /');
     ?>
-    const CACHE = 'biruta-v1';
+    const CACHE = 'biruta-v2';
     const PRECACHE_URLS = ['./', '?manifest=1', '?icon=1'];
 
     self.addEventListener('install', e => {
@@ -251,11 +251,12 @@ if (($_SERVER['REQUEST_METHOD'] ?? 'GET') === 'POST') {
         }
 
         $apagaoStr = !empty($entry['apagao']) ? 'true' : 'false';
+        $rupturaStr = !empty($entry['lisi_ruptura']) ? 'true' : 'false';
         $recado = trim((string)($entry['recado'] ?? ''));
         $recadoLine = $recado !== '' ? "\n  - **Recado:** \"{$recado}\"" : "";
 
         $mdBlock = sprintf(
-            "- **%s** | [neblina:: %d] | [pilota_remota:: %d] | [aceleracao:: %d] | [multidao:: %d] | [natasha:: %d] | [hiperfoco:: %d] | [morrer_amanha:: %d] | [fc:: %d] | [sono:: %s] | [apagao:: %s]%s\n",
+            "- **%s** | [neblina:: %d] | [pilota_remota:: %d] | [aceleracao:: %d] | [multidao:: %d] | [natasha:: %d] | [hiperfoco:: %d] | [morrer_amanha:: %d] | [fc:: %d] | [sono:: %s] | [apagao:: %s] | [lisi_sintonia:: %d] | [lisi_atrito:: %d] | [lisi_ruptura:: %s]%s\n",
             $ts,
             (int)($entry['neblina'] ?? 0),
             (int)($entry['pilota_remota'] ?? 0),
@@ -267,6 +268,9 @@ if (($_SERVER['REQUEST_METHOD'] ?? 'GET') === 'POST') {
             (int)($entry['fc'] ?? 0),
             (float)($entry['sono'] ?? 0),
             $apagaoStr,
+            (int)($entry['lisi_sintonia'] ?? 5),
+            (int)($entry['lisi_atrito'] ?? 0),
+            $rupturaStr,
             $recadoLine
         );
 
@@ -296,6 +300,9 @@ $vNat = (int)($postedData['natasha'] ?? 5);
 $vHiper = (int)($postedData['hiperfoco'] ?? 5);
 $vMorrer = (int)($postedData['morrer_amanha'] ?? 5);
 $vApagao = !empty($postedData['apagao']);
+$vLisiSintonia = (int)($postedData['lisi_sintonia'] ?? 5);
+$vLisiAtrito = (int)($postedData['lisi_atrito'] ?? 0);
+$vLisiRuptura = !empty($postedData['lisi_ruptura']);
 $vFc = (int)($postedData['fc'] ?? 0);
 $vSono = (float)($postedData['sono'] ?? 7);
 $vRecado = (string)($postedData['recado'] ?? '');
@@ -401,6 +408,20 @@ $vRecado = (string)($postedData['recado'] ?? '');
         <div class="row">
             <label for="apagao">Apagão</label>
             <input type="checkbox" id="apagao" <?= $vApagao ? 'checked' : '' ?> <?= $alreadyPosted ? 'disabled' : '' ?>>
+        </div>
+        <div class="row">
+            <label>Lisi: Sintonia</label>
+            <input type="range" id="lisi_sintonia" min="0" max="10" value="<?= $vLisiSintonia ?>" <?= $alreadyPosted ? 'disabled' : '' ?> oninput="u(this)">
+            <span class="val" id="v-lisi_sintonia"><?= $vLisiSintonia ?></span>
+        </div>
+        <div class="row">
+            <label>Lisi: Atrito</label>
+            <input type="range" id="lisi_atrito" min="0" max="10" value="<?= $vLisiAtrito ?>" <?= $alreadyPosted ? 'disabled' : '' ?> oninput="u(this)">
+            <span class="val" id="v-lisi_atrito"><?= $vLisiAtrito ?></span>
+        </div>
+        <div class="row">
+            <label for="lisi_ruptura">Crise / Ruptura</label>
+            <input type="checkbox" id="lisi_ruptura" <?= $vLisiRuptura ? 'checked' : '' ?> <?= $alreadyPosted ? 'disabled' : '' ?>>
         </div>
         <div class="row">
             <label>FC</label>
@@ -515,6 +536,9 @@ document.getElementById('telemetry-form').addEventListener('submit', async (e) =
         hiperfoco: Number(document.getElementById('hiperfoco').value),
         morrer_amanha: Number(document.getElementById('morrer_amanha').value),
         apagao: document.getElementById('apagao').checked,
+        lisi_sintonia: Number(document.getElementById('lisi_sintonia').value),
+        lisi_atrito: Number(document.getElementById('lisi_atrito').value),
+        lisi_ruptura: document.getElementById('lisi_ruptura').checked,
         fc: Number(document.getElementById('fc').value),
         sono: Number(document.getElementById('sono').value),
         recado: document.getElementById('recado').value
@@ -523,6 +547,8 @@ document.getElementById('telemetry-form').addEventListener('submit', async (e) =
     const q = getQueue();
     q.push(entry);
     saveQueue(q);
+
+    document.getElementById('lisi_ruptura').checked = false;
 
     await flushQueue();
 });

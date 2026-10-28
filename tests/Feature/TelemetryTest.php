@@ -56,7 +56,13 @@ it('renderiza a interface web com metatags de PWA e suporte a instalacao', funct
         ->and($res['body'])->toContain('beforeinstallprompt')
         ->and($res['body'])->toContain('id="neblina"')
         ->and($res['body'])->toContain('id="pilota_remota"')
-        ->and($res['body'])->toContain('id="recado"');
+        ->and($res['body'])->toContain('id="recado"')
+        ->and($res['body'])->toContain('id="lisi_sintonia"')
+        ->and($res['body'])->toContain('id="lisi_atrito"')
+        ->and($res['body'])->toContain('id="lisi_ruptura"')
+        ->and($res['body'])->toContain('Lisi: Sintonia')
+        ->and($res['body'])->toContain('Lisi: Atrito')
+        ->and($res['body'])->toContain('Crise / Ruptura');
 });
 
 it('rejeita requisições POST com payload inválido retornando HTTP 400', function () {
@@ -81,6 +87,9 @@ it('processa entrada de telemetria individual e grava no vault em JSONL e Markdo
         'apagao' => false,
         'fc' => 72,
         'sono' => 7.5,
+        'lisi_sintonia' => 8,
+        'lisi_atrito' => 1,
+        'lisi_ruptura' => false,
         'recado' => 'Sessão de testes Pest com conformidade GOST'
     ];
 
@@ -101,7 +110,10 @@ it('processa entrada de telemetria individual e grava no vault em JSONL e Markdo
     expect(file_exists($mdPath))->toBeTrue();
 
     $jsonlContent = file_get_contents($jsonlPath);
-    expect($jsonlContent)->toContain('Sessão de testes Pest');
+    expect($jsonlContent)->toContain('Sessão de testes Pest')
+        ->and($jsonlContent)->toContain('"lisi_sintonia":8')
+        ->and($jsonlContent)->toContain('"lisi_atrito":1')
+        ->and($jsonlContent)->toContain('"lisi_ruptura":false');
 
     $mdContent = file_get_contents($mdPath);
     expect($mdContent)->toContain('tags: [telemetria]')
@@ -109,7 +121,29 @@ it('processa entrada de telemetria individual e grava no vault em JSONL e Markdo
         ->and($mdContent)->toContain('[aceleracao:: 4]')
         ->and($mdContent)->toContain('[fc:: 72]')
         ->and($mdContent)->toContain('[sono:: 7.5]')
+        ->and($mdContent)->toContain('[lisi_sintonia:: 8]')
+        ->and($mdContent)->toContain('[lisi_atrito:: 1]')
+        ->and($mdContent)->toContain('[lisi_ruptura:: false]')
         ->and($mdContent)->toContain('**Recado:** "Sessão de testes Pest com conformidade GOST"');
+});
+
+it('processa e persiste métricas relacionais do Eixo Lisi com ruptura ativada', function () {
+    $payload = [
+        'ts' => '2026-10-27T18:00:00-03:00',
+        'lisi_sintonia' => 2,
+        'lisi_atrito' => 9,
+        'lisi_ruptura' => true,
+        'recado' => 'Crise aguda de relacionamento'
+    ];
+
+    $res = $this->request('POST', '/', json_encode($payload));
+    expect($res['status'])->toBe(201);
+
+    $mdPath = self::$tempVault . '/Telemetria-2026-10.md';
+    $mdContent = file_get_contents($mdPath);
+    expect($mdContent)->toContain('[lisi_sintonia:: 2]')
+        ->and($mdContent)->toContain('[lisi_atrito:: 9]')
+        ->and($mdContent)->toContain('[lisi_ruptura:: true]');
 });
 
 it('rejeita envio duplicado dentro do mesmo ciclo das 6h retornando HTTP 409', function () {
