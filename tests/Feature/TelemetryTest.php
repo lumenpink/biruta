@@ -146,38 +146,43 @@ it('processa e persiste métricas relacionais do Eixo Lisi com ruptura ativada',
         ->and($mdContent)->toContain('[lisi_ruptura:: true]');
 });
 
-it('rejeita envio duplicado dentro do mesmo ciclo das 6h retornando HTTP 409', function () {
-    // Primeiro envio no ciclo 2026-10-27 (10:00 da manhã)
+it('permite atualizar registro dentro do mesmo ciclo das 6h atualizando JSONL e Markdown', function () {
+    // Primeiro envio no ciclo 2026-10-27 (10:00 da manhã - apenas sono e neblina)
     $primeiro = [
         'ts' => '2026-10-27T10:00:00-03:00',
         'neblina' => 2,
-        'recado' => 'Primeiro registro'
+        'sono' => 8.0,
+        'recado' => 'Primeiro registro pela manhã'
     ];
     $res1 = $this->request('POST', '/', json_encode($primeiro));
     expect($res1['status'])->toBe(201);
 
-    // Segundo envio no mesmo ciclo (22:30 da noite) -> Deve ser rejeitado com 409
-    $duplicado = [
+    // Segundo envio no mesmo ciclo (22:30 da noite) -> Deve atualizar com sucesso!
+    $atualizado = [
         'ts' => '2026-10-27T22:30:00-03:00',
-        'neblina' => 4,
-        'recado' => 'Tentativa duplicada à noite'
-    ];
-    $res2 = $this->request('POST', '/', json_encode($duplicado));
-    expect($res2['status'])->toBe(409);
-    $data2 = json_decode($res2['body'], true);
-    expect($data2['ack'])->toBe('ERR_ALREADY_POSTED_TODAY')
-        ->and($data2['cycle'])->toBe('2026-10-27');
-
-    // Terceiro envio na madrugada antes das 6h (05:45 da manhã seguinte) -> Ainda é o mesmo ciclo!
-    $madrugada = [
-        'ts' => '2026-10-28T05:45:00-03:00',
         'neblina' => 5,
-        'recado' => 'Tentativa na madrugada antes das 6h'
+        'aceleracao' => 7,
+        'sono' => 8.0,
+        'recado' => 'Completando telemetria à noite'
     ];
-    $res3 = $this->request('POST', '/', json_encode($madrugada));
-    expect($res3['status'])->toBe(409);
-    $data3 = json_decode($res3['body'], true);
-    expect($data3['ack'])->toBe('ERR_ALREADY_POSTED_TODAY');
+    $res2 = $this->request('POST', '/', json_encode($atualizado));
+    expect(in_array($res2['status'], [200, 201]))->toBeTrue();
+    $data2 = json_decode($res2['body'], true);
+    expect($data2['ack'])->toBe('BAQUARA_TELEMETRY_OK');
+
+    // Valida no arquivo .jsonl que não há duplicação e sim atualização
+    $jsonlPath = self::$tempVault . '/telemetria-2026-10.jsonl';
+    $lines = file($jsonlPath, FILE_IGNORE_NEW_LINES | FILE_SKIP_EMPTY_LINES);
+    expect(count($lines))->toBe(1);
+    expect($lines[0])->toContain('"aceleracao":7')
+        ->and($lines[0])->toContain('Completando telemetria à noite');
+
+    // Valida no arquivo Markdown que o registro foi atualizado
+    $mdPath = self::$tempVault . '/Telemetria-2026-10.md';
+    $mdContent = file_get_contents($mdPath);
+    expect($mdContent)->toContain('[aceleracao:: 7]')
+        ->and($mdContent)->toContain('Completando telemetria à noite')
+        ->and($mdContent)->not->toContain('Primeiro registro pela manhã');
 });
 
 it('permite envio em novo ciclo apos as 06h00', function () {
@@ -203,7 +208,7 @@ it('permite envio em novo ciclo apos as 06h00', function () {
     expect($data['ack'])->toBe('BAQUARA_TELEMETRY_OK');
 });
 
-it('reflete na interface web quando o ciclo ativo ja possui registro', function () {
+it('reflete na interface web quando o ciclo ativo ja possui registro permitindo edicao', function () {
     // Grava entrada para o ciclo atual
     $nowIso = date('c');
     $payload = [
@@ -217,11 +222,12 @@ it('reflete na interface web quando o ciclo ativo ja possui registro', function 
     // Consulta GET /
     $resGet = $this->request('GET', '/');
     expect($resGet['status'])->toBe(200)
-        ->and($resGet['body'])->toContain('disabled')
-        ->and($resGet['body'])->toContain('já enviada');
+        ->and($resGet['body'])->not->toContain(' disabled')
+        ->and($resGet['body'])->toContain('ATUALIZAR TELEMETRIA')
+        ->and($resGet['body'])->toContain('Editando telemetria de hoje');
 });
 
-it('rejeita envio duplicado no ciclo que cruza a virada do mes', function () {
+it('permite atualizar ciclo que cruza a virada do mes e criar novo ciclo apos as 06h', function () {
     // Primeiro envio na noite do último dia do mês (ciclo 2026-10-31)
     $fimDeMes = [
         'ts' => '2026-10-31T23:30:00-03:00',
@@ -231,19 +237,18 @@ it('rejeita envio duplicado no ciclo que cruza a virada do mes', function () {
     $res1 = $this->request('POST', '/', json_encode($fimDeMes));
     expect($res1['status'])->toBe(201);
 
-    // Segundo envio na madrugada do dia 1 do mês seguinte (04:15 antes das 06:00 -> mesmo ciclo 2026-10-31)
+    // Segundo envio na madrugada do dia 1 do mês seguinte (04:15 antes das 06:00 -> atualiza o ciclo 2026-10-31)
     $madrugadaNovoMes = [
         'ts' => '2026-11-01T04:15:00-03:00',
         'neblina' => 4,
-        'recado' => 'Madrugada de novembro ainda no ciclo de 31/10'
+        'recado' => 'Madrugada de novembro atualizando ciclo de 31/10'
     ];
     $res2 = $this->request('POST', '/', json_encode($madrugadaNovoMes));
-    expect($res2['status'])->toBe(409);
+    expect(in_array($res2['status'], [200, 201]))->toBeTrue();
     $data2 = json_decode($res2['body'], true);
-    expect($data2['ack'])->toBe('ERR_ALREADY_POSTED_TODAY')
-        ->and($data2['cycle'])->toBe('2026-10-31');
+    expect($data2['ack'])->toBe('BAQUARA_TELEMETRY_OK');
 
-    // Terceiro envio após as 06:00 do dia 1 do mês seguinte (ciclo 2026-11-01)
+    // Terceiro envio após as 06:00 do dia 1 do mês seguinte (novo ciclo 2026-11-01)
     $novoMesAposSeis = [
         'ts' => '2026-11-01T06:30:00-03:00',
         'neblina' => 2,
@@ -260,6 +265,8 @@ it('renderiza os controles da aba de analise na interface web', function () {
         ->and($res['body'])->toContain('id="tab-btn-analise"')
         ->and($res['body'])->toContain('id="tab-registro"')
         ->and($res['body'])->toContain('id="tab-analise"')
+        ->and($res['body'])->toContain('data-days="90"')
+        ->and($res['body'])->toContain('data-days="180"')
         ->and($res['body'])->toContain('id="chart-dissociacao"')
         ->and($res['body'])->toContain('id="chart-motor"')
         ->and($res['body'])->toContain('id="chart-ruido"')
@@ -318,4 +325,29 @@ it('permite filtrar endpoint de telemetria por mes especifico', function () {
     foreach ($json as $item) {
         expect(str_starts_with($item['ts'], '2026-10'))->toBeTrue();
     }
+});
+
+it('permite registrar ciclo com FC zerada indicando medicao ausente', function () {
+    $payload = [
+        'ts' => '2026-10-27T14:00:00-03:00',
+        'neblina' => 3,
+        'fc' => 0,
+        'sono' => 7.0
+    ];
+    $res = $this->request('POST', '/', json_encode($payload));
+    expect(in_array($res['status'], [200, 201]))->toBeTrue();
+
+    $resData = $this->request('GET', '/?data=1');
+    $json = json_decode($resData['body'], true);
+    expect($json)->toBeArray();
+
+    $found = false;
+    foreach ($json as $item) {
+        if ($item['ts'] === $payload['ts']) {
+            expect($item['fc'])->toBe(0);
+            $found = true;
+            break;
+        }
+    }
+    expect($found)->toBeTrue();
 });

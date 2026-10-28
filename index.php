@@ -102,6 +102,151 @@ function find_entry_in_cycle(string $vaultDir, DateTimeInterface|string $dt): ?a
 }
 
 /**
+ * Salva ou atualiza a entrada de telemetria no vault (.jsonl e .md).
+ * Se já existir entrada no mesmo ciclo das 06h às 06h, atualiza a existente.
+ *
+ * @param string $vaultDir
+ * @param array<string, mixed> $entry
+ * @return void
+ */
+function save_or_update_entry(string $vaultDir, array $entry): void
+{
+    $ts = $entry['ts'] ?? date('c');
+    $cycleInfo = get_telemetry_cycle($ts);
+    $startTimestamp = $cycleInfo['start']->getTimestamp();
+    $endTimestamp = $cycleInfo['end']->getTimestamp();
+
+    $months = array_unique([
+        $cycleInfo['start']->format('Y-m'),
+        $cycleInfo['end']->format('Y-m'),
+    ]);
+
+    // 1. Atualizar ou gravar no .jsonl
+    $foundInJsonl = false;
+    foreach ($months as $m) {
+        $jsonlFile = $vaultDir . "/telemetria-{$m}.jsonl";
+        if (!file_exists($jsonlFile)) {
+            continue;
+        }
+        $lines = file($jsonlFile, FILE_IGNORE_NEW_LINES | FILE_SKIP_EMPTY_LINES);
+        if ($lines === false) {
+            continue;
+        }
+
+        $newLines = [];
+        $modified = false;
+        foreach ($lines as $line) {
+            $data = json_decode($line, true);
+            if (is_array($data) && !empty($data['ts'])) {
+                try {
+                    $entryDt = new DateTimeImmutable((string)$data['ts']);
+                    $entryTs = $entryDt->getTimestamp();
+                    if ($entryTs >= $startTimestamp && $entryTs <= $endTimestamp) {
+                        $newLines[] = json_encode($entry, JSON_UNESCAPED_UNICODE);
+                        $modified = true;
+                        $foundInJsonl = true;
+                        continue;
+                    }
+                } catch (\Throwable) {}
+            }
+            $newLines[] = $line;
+        }
+
+        if ($modified) {
+            file_put_contents($jsonlFile, implode("\n", $newLines) . "\n", LOCK_EX);
+            break;
+        }
+    }
+
+    if (!$foundInJsonl) {
+        $targetMonth = substr($ts, 0, 7);
+        $jsonlFile = $vaultDir . "/telemetria-{$targetMonth}.jsonl";
+        file_put_contents($jsonlFile, json_encode($entry, JSON_UNESCAPED_UNICODE) . "\n", FILE_APPEND | LOCK_EX);
+    }
+
+    // 2. Formatar linha do Dataview em Markdown
+    $apagaoStr = !empty($entry['apagao']) ? 'true' : 'false';
+    $rupturaStr = !empty($entry['lisi_ruptura']) ? 'true' : 'false';
+    $recado = trim((string)($entry['recado'] ?? ''));
+    $recadoLine = $recado !== '' ? "\n  - **Recado:** \"{$recado}\"" : "";
+
+    $mdBlock = sprintf(
+        "- **%s** | [neblina:: %d] | [pilota_remota:: %d] | [aceleracao:: %d] | [multidao:: %d] | [natasha:: %d] | [hiperfoco:: %d] | [morrer_amanha:: %d] | [fc:: %d] | [sono:: %s] | [apagao:: %s] | [lisi_sintonia:: %d] | [lisi_atrito:: %d] | [lisi_ruptura:: %s]%s\n",
+        $ts,
+        (int)($entry['neblina'] ?? 0),
+        (int)($entry['pilota_remota'] ?? 0),
+        (int)($entry['aceleracao'] ?? 0),
+        (int)($entry['multidao'] ?? 0),
+        (int)($entry['natasha'] ?? 0),
+        (int)($entry['hiperfoco'] ?? 0),
+        (int)($entry['morrer_amanha'] ?? 0),
+        (int)($entry['fc'] ?? 0),
+        (float)($entry['sono'] ?? 0),
+        $apagaoStr,
+        (int)($entry['lisi_sintonia'] ?? 5),
+        (int)($entry['lisi_atrito'] ?? 0),
+        $rupturaStr,
+        $recadoLine
+    );
+
+    // 3. Atualizar ou gravar no .md do Obsidian
+    $foundInMd = false;
+    foreach ($months as $m) {
+        $mdFile = $vaultDir . "/Telemetria-{$m}.md";
+        if (!file_exists($mdFile)) {
+            continue;
+        }
+
+        $lines = file($mdFile, FILE_IGNORE_NEW_LINES);
+        if ($lines === false) {
+            continue;
+        }
+
+        $newMdLines = [];
+        $inTargetBlock = false;
+        foreach ($lines as $line) {
+            if (str_starts_with($line, '- **')) {
+                $inTargetBlock = false;
+                if (preg_match('/^- \*\*([^\*]+)\*\*/', $line, $matches)) {
+                    try {
+                        $itemDt = new DateTimeImmutable($matches[1]);
+                        $itemTs = $itemDt->getTimestamp();
+                        if ($itemTs >= $startTimestamp && $itemTs <= $endTimestamp) {
+                            $inTargetBlock = true;
+                            $foundInMd = true;
+                            $newMdLines[] = rtrim($mdBlock, "\n");
+                            continue;
+                        }
+                    } catch (\Throwable) {}
+                }
+            } elseif ($inTargetBlock) {
+                if (str_starts_with($line, '  ') || trim($line) === '') {
+                    continue;
+                } else {
+                    $inTargetBlock = false;
+                }
+            }
+            $newMdLines[] = $line;
+        }
+
+        if ($foundInMd) {
+            file_put_contents($mdFile, implode("\n", $newMdLines) . "\n", LOCK_EX);
+            break;
+        }
+    }
+
+    if (!$foundInMd) {
+        $targetMonth = substr($ts, 0, 7);
+        $mdFile = $vaultDir . "/Telemetria-{$targetMonth}.md";
+        if (!file_exists($mdFile)) {
+            $header = "---\ntags: [telemetria]\nmonth: {$targetMonth}\n---\n# Telemetria ({$targetMonth})\n\n";
+            file_put_contents($mdFile, $header, LOCK_EX);
+        }
+        file_put_contents($mdFile, $mdBlock, FILE_APPEND | LOCK_EX);
+    }
+}
+
+/**
  * Retorna todos os registros salvos nos arquivos .jsonl do vault ordenados por data.
  *
  * @param string $vaultDir
@@ -191,7 +336,7 @@ if (isset($_GET['sw'])) {
     header('Content-Type: application/javascript; charset=utf-8');
     header('Service-Worker-Allowed: /');
     ?>
-    const CACHE = 'biruta-v3';
+    const CACHE = 'biruta-v4';
     const PRECACHE_URLS = ['./', '?manifest=1', '?icon=1'];
 
     self.addEventListener('install', e => {
@@ -231,7 +376,7 @@ if (isset($_GET['sw'])) {
     exit;
 }
 
-// 4. Endpoint de Gravação (POST) com desduplicação por ciclo (06h às 06h)
+// 4. Endpoint de Gravação (POST) com atualização de ciclo ativo (06h às 06h)
 if (($_SERVER['REQUEST_METHOD'] ?? 'GET') === 'POST') {
     header('Content-Type: application/json; charset=utf-8');
     $raw = file_get_contents('php://input');
@@ -244,87 +389,9 @@ if (($_SERVER['REQUEST_METHOD'] ?? 'GET') === 'POST') {
     }
 
     $entries = isset($payload[0]) ? $payload : [$payload];
-
-    // Verificar se já existe registro neste ciclo (no vault ou duplicado no batch)
-    $cyclesInBatch = [];
-    foreach ($entries as $entry) {
-        $ts = $entry['ts'] ?? date('c');
-        $cycleInfo = get_telemetry_cycle($ts);
-        $cycle = $cycleInfo['cycle'];
-
-        if (isset($cyclesInBatch[$cycle])) {
-            http_response_code(409);
-            echo json_encode([
-                'ack' => 'ERR_ALREADY_POSTED_TODAY',
-                'cycle' => $cycle,
-                'cycle_window' => [
-                    'start' => $cycleInfo['start']->format(DateTimeInterface::ATOM),
-                    'end' => $cycleInfo['end']->format(DateTimeInterface::ATOM),
-                ],
-                'posted_at' => $cyclesInBatch[$cycle],
-            ], JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE);
-            exit;
-        }
-
-        $existing = find_entry_in_cycle(VAULT_DIR, $ts);
-        if ($existing !== null) {
-            http_response_code(409);
-            echo json_encode([
-                'ack' => 'ERR_ALREADY_POSTED_TODAY',
-                'cycle' => $existing['cycle'],
-                'cycle_window' => [
-                    'start' => $existing['start'],
-                    'end' => $existing['end'],
-                ],
-                'posted_at' => $existing['entry']['ts'] ?? null,
-            ], JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE);
-            exit;
-        }
-
-        $cyclesInBatch[$cycle] = $ts;
-    }
-
     $saved = 0;
     foreach ($entries as $entry) {
-        $ts = $entry['ts'] ?? date('c');
-        $month = substr($ts, 0, 7);
-
-        // Grava JSONL bruto
-        $jsonlFile = VAULT_DIR . "/telemetria-{$month}.jsonl";
-        file_put_contents($jsonlFile, json_encode($entry, JSON_UNESCAPED_UNICODE) . "\n", FILE_APPEND | LOCK_EX);
-
-        // Grava Markdown para o Obsidian (Dataview)
-        $mdFile = VAULT_DIR . "/Telemetria-{$month}.md";
-        if (!file_exists($mdFile)) {
-            $header = "---\ntags: [telemetria]\nmonth: {$month}\n---\n# Telemetria ({$month})\n\n";
-            file_put_contents($mdFile, $header, LOCK_EX);
-        }
-
-        $apagaoStr = !empty($entry['apagao']) ? 'true' : 'false';
-        $rupturaStr = !empty($entry['lisi_ruptura']) ? 'true' : 'false';
-        $recado = trim((string)($entry['recado'] ?? ''));
-        $recadoLine = $recado !== '' ? "\n  - **Recado:** \"{$recado}\"" : "";
-
-        $mdBlock = sprintf(
-            "- **%s** | [neblina:: %d] | [pilota_remota:: %d] | [aceleracao:: %d] | [multidao:: %d] | [natasha:: %d] | [hiperfoco:: %d] | [morrer_amanha:: %d] | [fc:: %d] | [sono:: %s] | [apagao:: %s] | [lisi_sintonia:: %d] | [lisi_atrito:: %d] | [lisi_ruptura:: %s]%s\n",
-            $ts,
-            (int)($entry['neblina'] ?? 0),
-            (int)($entry['pilota_remota'] ?? 0),
-            (int)($entry['aceleracao'] ?? 0),
-            (int)($entry['multidao'] ?? 0),
-            (int)($entry['natasha'] ?? 0),
-            (int)($entry['hiperfoco'] ?? 0),
-            (int)($entry['morrer_amanha'] ?? 0),
-            (int)($entry['fc'] ?? 0),
-            (float)($entry['sono'] ?? 0),
-            $apagaoStr,
-            (int)($entry['lisi_sintonia'] ?? 5),
-            (int)($entry['lisi_atrito'] ?? 0),
-            $rupturaStr,
-            $recadoLine
-        );
-
-        file_put_contents($mdFile, $mdBlock, FILE_APPEND | LOCK_EX);
+        save_or_update_entry(VAULT_DIR, $entry);
         $saved++;
     }
 
@@ -461,77 +528,77 @@ $vRecado = (string)($postedData['recado'] ?? '');
 <form id="telemetry-form">
     <?php if ($alreadyPosted): ?>
     <div class="banner-posted">
-        ✓ Telemetria de hoje já enviada (Ciclo <?= htmlspecialchars($todayEntry['cycle'] ?? '') ?>)
+        ✎ Ciclo <?= htmlspecialchars($todayEntry['cycle'] ?? '') ?> ativo — Editando telemetria de hoje
     </div>
     <?php endif; ?>
 
     <div class="panel">
         <div class="row">
             <label>Neblina</label>
-            <input type="range" id="neblina" min="0" max="10" value="<?= $vNeblina ?>" <?= $alreadyPosted ? 'disabled' : '' ?> oninput="u(this)">
+            <input type="range" id="neblina" min="0" max="10" value="<?= $vNeblina ?>" oninput="u(this)">
             <span class="val" id="v-neblina"><?= $vNeblina ?></span>
         </div>
         <div class="row">
             <label>Pilota remota</label>
-            <input type="range" id="pilota_remota" min="0" max="10" value="<?= $vPilota ?>" <?= $alreadyPosted ? 'disabled' : '' ?> oninput="u(this)">
+            <input type="range" id="pilota_remota" min="0" max="10" value="<?= $vPilota ?>" oninput="u(this)">
             <span class="val" id="v-pilota_remota"><?= $vPilota ?></span>
         </div>
         <div class="row">
             <label>Aceleração</label>
-            <input type="range" id="aceleracao" min="0" max="10" value="<?= $vAcel ?>" <?= $alreadyPosted ? 'disabled' : '' ?> oninput="u(this)">
+            <input type="range" id="aceleracao" min="0" max="10" value="<?= $vAcel ?>" oninput="u(this)">
             <span class="val" id="v-aceleracao"><?= $vAcel ?></span>
         </div>
         <div class="row">
             <label>Multidão</label>
-            <input type="range" id="multidao" min="0" max="10" value="<?= $vMulti ?>" <?= $alreadyPosted ? 'disabled' : '' ?> oninput="u(this)">
+            <input type="range" id="multidao" min="0" max="10" value="<?= $vMulti ?>" oninput="u(this)">
             <span class="val" id="v-multidao"><?= $vMulti ?></span>
         </div>
         <div class="row">
             <label>Natasha</label>
-            <input type="range" id="natasha" min="0" max="10" value="<?= $vNat ?>" <?= $alreadyPosted ? 'disabled' : '' ?> oninput="u(this)">
+            <input type="range" id="natasha" min="0" max="10" value="<?= $vNat ?>" oninput="u(this)">
             <span class="val" id="v-natasha"><?= $vNat ?></span>
         </div>
         <div class="row">
             <label>Hiperfoco</label>
-            <input type="range" id="hiperfoco" min="0" max="10" value="<?= $vHiper ?>" <?= $alreadyPosted ? 'disabled' : '' ?> oninput="u(this)">
+            <input type="range" id="hiperfoco" min="0" max="10" value="<?= $vHiper ?>" oninput="u(this)">
             <span class="val" id="v-hiperfoco"><?= $vHiper ?></span>
         </div>
         <div class="row">
             <label>Morrer amanhã</label>
-            <input type="range" id="morrer_amanha" min="0" max="10" value="<?= $vMorrer ?>" <?= $alreadyPosted ? 'disabled' : '' ?> oninput="u(this)">
+            <input type="range" id="morrer_amanha" min="0" max="10" value="<?= $vMorrer ?>" oninput="u(this)">
             <span class="val" id="v-morrer_amanha"><?= $vMorrer ?></span>
         </div>
         <div class="row">
             <label for="apagao">Apagão</label>
-            <input type="checkbox" id="apagao" <?= $vApagao ? 'checked' : '' ?> <?= $alreadyPosted ? 'disabled' : '' ?>>
+            <input type="checkbox" id="apagao" <?= $vApagao ? 'checked' : '' ?>>
         </div>
         <div class="row">
             <label>Lisi: Sintonia</label>
-            <input type="range" id="lisi_sintonia" min="0" max="10" value="<?= $vLisiSintonia ?>" <?= $alreadyPosted ? 'disabled' : '' ?> oninput="u(this)">
+            <input type="range" id="lisi_sintonia" min="0" max="10" value="<?= $vLisiSintonia ?>" oninput="u(this)">
             <span class="val" id="v-lisi_sintonia"><?= $vLisiSintonia ?></span>
         </div>
         <div class="row">
             <label>Lisi: Atrito</label>
-            <input type="range" id="lisi_atrito" min="0" max="10" value="<?= $vLisiAtrito ?>" <?= $alreadyPosted ? 'disabled' : '' ?> oninput="u(this)">
+            <input type="range" id="lisi_atrito" min="0" max="10" value="<?= $vLisiAtrito ?>" oninput="u(this)">
             <span class="val" id="v-lisi_atrito"><?= $vLisiAtrito ?></span>
         </div>
         <div class="row">
             <label for="lisi_ruptura">Crise / Ruptura</label>
-            <input type="checkbox" id="lisi_ruptura" <?= $vLisiRuptura ? 'checked' : '' ?> <?= $alreadyPosted ? 'disabled' : '' ?>>
+            <input type="checkbox" id="lisi_ruptura" <?= $vLisiRuptura ? 'checked' : '' ?>>
         </div>
         <div class="row">
             <label>FC</label>
-            <input type="number" id="fc" value="<?= $vFc ?>" min="0" max="250" <?= $alreadyPosted ? 'disabled' : '' ?>>
+            <input type="number" id="fc" value="<?= $vFc ?>" min="0" max="250" placeholder="0 = ignorar">
         </div>
         <div class="row">
             <label>Sono (h)</label>
-            <input type="number" id="sono" value="<?= $vSono ?>" min="0" max="24" step="0.5" <?= $alreadyPosted ? 'disabled' : '' ?>>
+            <input type="number" id="sono" value="<?= $vSono ?>" min="0" max="24" step="0.5">
         </div>
-        <textarea id="recado" placeholder="Recado para a Natasha..." <?= $alreadyPosted ? 'disabled' : '' ?>><?= htmlspecialchars($vRecado) ?></textarea>
+        <textarea id="recado" placeholder="Recado para a Natasha..."><?= htmlspecialchars($vRecado) ?></textarea>
     </div>
 
-    <button type="submit" id="submit-btn" class="action-btn" <?= $alreadyPosted ? 'disabled' : '' ?>>
-        <?= $alreadyPosted ? '✓ Telemetria de hoje já enviada' : 'GRAVAR' ?>
+    <button type="submit" id="submit-btn" class="action-btn">
+        <?= $alreadyPosted ? 'ATUALIZAR TELEMETRIA' : 'GRAVAR' ?>
     </button>
     <div id="toast"></div>
 </form>
@@ -543,6 +610,8 @@ $vRecado = (string)($postedData['recado'] ?? '');
         <div class="period-group">
             <button type="button" class="period-btn" data-days="7" onclick="setPeriod(7, this)">7d</button>
             <button type="button" class="period-btn active" data-days="30" onclick="setPeriod(30, this)">30d</button>
+            <button type="button" class="period-btn" data-days="90" onclick="setPeriod(90, this)">90d</button>
+            <button type="button" class="period-btn" data-days="180" onclick="setPeriod(180, this)">180d</button>
             <button type="button" class="period-btn" data-days="0" onclick="setPeriod(0, this)">Tudo</button>
         </div>
     </div>
@@ -675,11 +744,9 @@ function showToast(msg, color = 'var(--ok)') {
 function markAlreadyPosted() {
     const btn = document.getElementById('submit-btn');
     if (btn) {
-        btn.disabled = true;
-        btn.textContent = '✓ Telemetria de hoje já enviada';
+        btn.disabled = false;
+        btn.textContent = 'ATUALIZAR TELEMETRIA';
     }
-    const inputs = document.querySelectorAll('#telemetry-form input, #telemetry-form textarea');
-    inputs.forEach(el => el.disabled = true);
 }
 
 async function flushQueue() {
@@ -694,15 +761,8 @@ async function flushQueue() {
             credentials: 'include'
         });
 
-        if (res.status === 409) {
-            saveQueue([]);
-            markAlreadyPosted();
-            showToast('✓ Telemetria deste ciclo já registrada', 'var(--ok)');
-            return;
-        }
-
-        // Validação estrita: exige HTTP 201 + JSON assinado
-        if (res.status !== 201) {
+        // Validação estrita: exige HTTP 200/201 + JSON assinado
+        if (res.status !== 200 && res.status !== 201) {
             throw new Error(`HTTP ${res.status}`);
         }
 
