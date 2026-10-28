@@ -1,6 +1,8 @@
 <?php
 declare(strict_types=1);
 
+date_default_timezone_set(getenv('TZ') ?: 'America/Sao_Paulo');
+
 // ============================================================================
 // CONFIGURAÇÃO: Caminho do Vault do Obsidian em Baquara
 // ============================================================================
@@ -10,6 +12,93 @@ if (!defined('VAULT_DIR')) {
 
 if (!is_dir(VAULT_DIR)) {
     mkdir(VAULT_DIR, 0755, true);
+}
+
+/**
+ * Retorna informações do ciclo de telemetria (das 06:00:00 às 05:59:59 do dia seguinte).
+ *
+ * @param DateTimeInterface|string $dt
+ * @return array{cycle: string, start: DateTimeImmutable, end: DateTimeImmutable}
+ */
+function get_telemetry_cycle(DateTimeInterface|string $dt): array
+{
+    if (!$dt instanceof DateTimeInterface) {
+        $dt = new DateTimeImmutable((string)$dt);
+    }
+
+    $hour = (int)$dt->format('H');
+    $cycleDate = ($hour < 6)
+        ? $dt->modify('-1 day')->format('Y-m-d')
+        : $dt->format('Y-m-d');
+
+    $tz = $dt->getTimezone();
+    $start = new DateTimeImmutable("{$cycleDate} 06:00:00", $tz);
+    $end = $start->modify('+1 day -1 second');
+
+    return [
+        'cycle' => $cycleDate,
+        'start' => $start,
+        'end' => $end,
+    ];
+}
+
+/**
+ * Busca no vault se já existe algum registro salvo no ciclo especificado.
+ *
+ * @param string $vaultDir
+ * @param DateTimeInterface|string $dt
+ * @return array{entry: array<string, mixed>, cycle: string, start: string, end: string}|null
+ */
+function find_entry_in_cycle(string $vaultDir, DateTimeInterface|string $dt): ?array
+{
+    try {
+        $cycleInfo = get_telemetry_cycle($dt);
+    } catch (\Throwable) {
+        return null;
+    }
+
+    $startTimestamp = $cycleInfo['start']->getTimestamp();
+    $endTimestamp = $cycleInfo['end']->getTimestamp();
+
+    $months = array_unique([
+        $cycleInfo['start']->format('Y-m'),
+        $cycleInfo['end']->format('Y-m'),
+    ]);
+
+    foreach ($months as $m) {
+        $file = $vaultDir . "/telemetria-{$m}.jsonl";
+        if (!file_exists($file)) {
+            continue;
+        }
+
+        $lines = file($file, FILE_IGNORE_NEW_LINES | FILE_SKIP_EMPTY_LINES);
+        if ($lines === false) {
+            continue;
+        }
+
+        foreach ($lines as $line) {
+            $data = json_decode($line, true);
+            if (!is_array($data) || empty($data['ts'])) {
+                continue;
+            }
+            try {
+                $entryDt = new DateTimeImmutable((string)$data['ts']);
+                $entryTs = $entryDt->getTimestamp();
+                if ($entryTs >= $startTimestamp && $entryTs <= $endTimestamp) {
+                    return [
+                        'entry' => $data,
+                        'cycle' => $cycleInfo['cycle'],
+                        'start' => $cycleInfo['start']->format(DateTimeInterface::ATOM),
+                        'end' => $cycleInfo['end']->format(DateTimeInterface::ATOM),
+                    ];
+                }
+            } catch (\Throwable) {
+                continue;
+            }
+        }
+    }
+
+    return null;
 }
 
 // 1. Ícone PWA (SVG nativo com cache longo)
@@ -92,7 +181,7 @@ if (isset($_GET['sw'])) {
     exit;
 }
 
-// 3. Endpoint de Gravação (Retorna HTTP 201 + JSON assinado)
+// 4. Endpoint de Gravação (POST) com desduplicação por ciclo (06h às 06h)
 if (($_SERVER['REQUEST_METHOD'] ?? 'GET') === 'POST') {
     header('Content-Type: application/json; charset=utf-8');
     $raw = file_get_contents('php://input');
@@ -105,8 +194,47 @@ if (($_SERVER['REQUEST_METHOD'] ?? 'GET') === 'POST') {
     }
 
     $entries = isset($payload[0]) ? $payload : [$payload];
-    $saved = 0;
 
+    // Verificar se já existe registro neste ciclo (no vault ou duplicado no batch)
+    $cyclesInBatch = [];
+    foreach ($entries as $entry) {
+        $ts = $entry['ts'] ?? date('c');
+        $cycleInfo = get_telemetry_cycle($ts);
+        $cycle = $cycleInfo['cycle'];
+
+        if (isset($cyclesInBatch[$cycle])) {
+            http_response_code(409);
+            echo json_encode([
+                'ack' => 'ERR_ALREADY_POSTED_TODAY',
+                'cycle' => $cycle,
+                'cycle_window' => [
+                    'start' => $cycleInfo['start']->format(DateTimeInterface::ATOM),
+                    'end' => $cycleInfo['end']->format(DateTimeInterface::ATOM),
+                ],
+                'posted_at' => $cyclesInBatch[$cycle],
+            ], JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE);
+            exit;
+        }
+
+        $existing = find_entry_in_cycle(VAULT_DIR, $ts);
+        if ($existing !== null) {
+            http_response_code(409);
+            echo json_encode([
+                'ack' => 'ERR_ALREADY_POSTED_TODAY',
+                'cycle' => $existing['cycle'],
+                'cycle_window' => [
+                    'start' => $existing['start'],
+                    'end' => $existing['end'],
+                ],
+                'posted_at' => $existing['entry']['ts'] ?? null,
+            ], JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE);
+            exit;
+        }
+
+        $cyclesInBatch[$cycle] = $ts;
+    }
+
+    $saved = 0;
     foreach ($entries as $entry) {
         $ts = $entry['ts'] ?? date('c');
         $month = substr($ts, 0, 7);
@@ -154,6 +282,23 @@ if (($_SERVER['REQUEST_METHOD'] ?? 'GET') === 'POST') {
     ]);
     exit;
 }
+
+// 5. Interface Web (GET /)
+$todayEntry = find_entry_in_cycle(VAULT_DIR, new DateTimeImmutable());
+$alreadyPosted = ($todayEntry !== null);
+$postedData = $alreadyPosted ? ($todayEntry['entry'] ?? []) : [];
+
+$vNeblina = (int)($postedData['neblina'] ?? 5);
+$vPilota = (int)($postedData['pilota_remota'] ?? 5);
+$vAcel = (int)($postedData['aceleracao'] ?? 5);
+$vMulti = (int)($postedData['multidao'] ?? 5);
+$vNat = (int)($postedData['natasha'] ?? 5);
+$vHiper = (int)($postedData['hiperfoco'] ?? 5);
+$vMorrer = (int)($postedData['morrer_amanha'] ?? 5);
+$vApagao = !empty($postedData['apagao']);
+$vFc = (int)($postedData['fc'] ?? 0);
+$vSono = (float)($postedData['sono'] ?? 7);
+$vRecado = (string)($postedData['recado'] ?? '');
 ?>
 <!DOCTYPE html>
 <html lang="pt-BR">
@@ -184,6 +329,7 @@ if (($_SERVER['REQUEST_METHOD'] ?? 'GET') === 'POST') {
         header { display: flex; justify-content: space-between; align-items: center; margin-bottom: 12px; }
         h1 { font-size: 1rem; color: var(--accent); letter-spacing: 0.05em; }
         #queue-badge { font-size: 0.75rem; padding: 3px 8px; border-radius: 4px; background: var(--card); border: 1px solid var(--border); }
+        .banner-posted { background: rgba(46, 160, 67, 0.15); border: 1px solid var(--ok); color: #7ee787; padding: 10px; border-radius: 6px; font-size: 0.85rem; text-align: center; margin-bottom: 12px; }
         .panel { background: var(--card); border: 1px solid var(--border); border-radius: 8px; padding: 12px; margin-bottom: 12px; }
         .row { display: flex; justify-content: space-between; align-items: center; margin-bottom: 12px; }
         .row:last-child { margin-bottom: 0; }
@@ -195,6 +341,7 @@ if (($_SERVER['REQUEST_METHOD'] ?? 'GET') === 'POST') {
         textarea { width: 100%; background: var(--bg); border: 1px solid var(--border); color: var(--text); padding: 8px; border-radius: 4px; font-size: 0.85rem; resize: vertical; min-height: 54px; margin-top: 8px; }
         button { width: 100%; background: var(--accent); color: #fff; border: none; padding: 14px; border-radius: 8px; font-size: 0.95rem; font-weight: bold; cursor: pointer; }
         button:active { opacity: 0.85; }
+        button:disabled { opacity: 0.6; cursor: not-allowed; background: var(--card); border: 1px solid var(--border); color: #8b949e; }
         #toast { text-align: center; font-size: 0.8rem; margin-top: 8px; min-height: 1.2em; }
     </style>
 </head>
@@ -209,63 +356,72 @@ if (($_SERVER['REQUEST_METHOD'] ?? 'GET') === 'POST') {
 </header>
 
 <form id="telemetry-form">
+    <?php if ($alreadyPosted): ?>
+    <div class="banner-posted">
+        ✓ Telemetria de hoje já enviada (Ciclo <?= htmlspecialchars($todayEntry['cycle'] ?? '') ?>)
+    </div>
+    <?php endif; ?>
+
     <div class="panel">
         <div class="row">
             <label>Neblina</label>
-            <input type="range" id="neblina" min="0" max="10" value="5" oninput="u(this)">
-            <span class="val" id="v-neblina">5</span>
+            <input type="range" id="neblina" min="0" max="10" value="<?= $vNeblina ?>" <?= $alreadyPosted ? 'disabled' : '' ?> oninput="u(this)">
+            <span class="val" id="v-neblina"><?= $vNeblina ?></span>
         </div>
         <div class="row">
             <label>Pilota remota</label>
-            <input type="range" id="pilota_remota" min="0" max="10" value="5" oninput="u(this)">
-            <span class="val" id="v-pilota_remota">5</span>
+            <input type="range" id="pilota_remota" min="0" max="10" value="<?= $vPilota ?>" <?= $alreadyPosted ? 'disabled' : '' ?> oninput="u(this)">
+            <span class="val" id="v-pilota_remota"><?= $vPilota ?></span>
         </div>
         <div class="row">
             <label>Aceleração</label>
-            <input type="range" id="aceleracao" min="0" max="10" value="5" oninput="u(this)">
-            <span class="val" id="v-aceleracao">5</span>
+            <input type="range" id="aceleracao" min="0" max="10" value="<?= $vAcel ?>" <?= $alreadyPosted ? 'disabled' : '' ?> oninput="u(this)">
+            <span class="val" id="v-aceleracao"><?= $vAcel ?></span>
         </div>
         <div class="row">
             <label>Multidão</label>
-            <input type="range" id="multidao" min="0" max="10" value="5" oninput="u(this)">
-            <span class="val" id="v-multidao">5</span>
+            <input type="range" id="multidao" min="0" max="10" value="<?= $vMulti ?>" <?= $alreadyPosted ? 'disabled' : '' ?> oninput="u(this)">
+            <span class="val" id="v-multidao"><?= $vMulti ?></span>
         </div>
         <div class="row">
             <label>Natasha</label>
-            <input type="range" id="natasha" min="0" max="10" value="5" oninput="u(this)">
-            <span class="val" id="v-natasha">5</span>
+            <input type="range" id="natasha" min="0" max="10" value="<?= $vNat ?>" <?= $alreadyPosted ? 'disabled' : '' ?> oninput="u(this)">
+            <span class="val" id="v-natasha"><?= $vNat ?></span>
         </div>
         <div class="row">
             <label>Hiperfoco</label>
-            <input type="range" id="hiperfoco" min="0" max="10" value="5" oninput="u(this)">
-            <span class="val" id="v-hiperfoco">5</span>
+            <input type="range" id="hiperfoco" min="0" max="10" value="<?= $vHiper ?>" <?= $alreadyPosted ? 'disabled' : '' ?> oninput="u(this)">
+            <span class="val" id="v-hiperfoco"><?= $vHiper ?></span>
         </div>
         <div class="row">
             <label>Morrer amanhã</label>
-            <input type="range" id="morrer_amanha" min="0" max="10" value="5" oninput="u(this)">
-            <span class="val" id="v-morrer_amanha">5</span>
+            <input type="range" id="morrer_amanha" min="0" max="10" value="<?= $vMorrer ?>" <?= $alreadyPosted ? 'disabled' : '' ?> oninput="u(this)">
+            <span class="val" id="v-morrer_amanha"><?= $vMorrer ?></span>
         </div>
         <div class="row">
             <label for="apagao">Apagão</label>
-            <input type="checkbox" id="apagao">
+            <input type="checkbox" id="apagao" <?= $vApagao ? 'checked' : '' ?> <?= $alreadyPosted ? 'disabled' : '' ?>>
         </div>
         <div class="row">
             <label>FC</label>
-            <input type="number" id="fc" value="0" min="0" max="250">
+            <input type="number" id="fc" value="<?= $vFc ?>" min="0" max="250" <?= $alreadyPosted ? 'disabled' : '' ?>>
         </div>
         <div class="row">
             <label>Sono (h)</label>
-            <input type="number" id="sono" value="7" min="0" max="24" step="0.5">
+            <input type="number" id="sono" value="<?= $vSono ?>" min="0" max="24" step="0.5" <?= $alreadyPosted ? 'disabled' : '' ?>>
         </div>
-        <textarea id="recado" placeholder="Recado para a Natasha..."></textarea>
+        <textarea id="recado" placeholder="Recado para a Natasha..." <?= $alreadyPosted ? 'disabled' : '' ?>><?= htmlspecialchars($vRecado) ?></textarea>
     </div>
 
-    <button type="submit">GRAVAR</button>
+    <button type="submit" id="submit-btn" <?= $alreadyPosted ? 'disabled' : '' ?>>
+        <?= $alreadyPosted ? '✓ Telemetria de hoje já enviada' : 'GRAVAR' ?>
+    </button>
     <div id="toast"></div>
 </form>
 
 <script>
 const STORAGE_KEY = 'lumen_telemetry_queue';
+const ALREADY_POSTED = <?= $alreadyPosted ? 'true' : 'false' ?>;
 
 function u(el) {
     document.getElementById('v-' + el.id).textContent = el.value;
@@ -290,6 +446,16 @@ function showToast(msg, color = 'var(--ok)') {
     setTimeout(() => { t.textContent = ''; }, 3500);
 }
 
+function markAlreadyPosted() {
+    const btn = document.getElementById('submit-btn');
+    if (btn) {
+        btn.disabled = true;
+        btn.textContent = '✓ Telemetria de hoje já enviada';
+    }
+    const inputs = document.querySelectorAll('#telemetry-form input, #telemetry-form textarea');
+    inputs.forEach(el => el.disabled = true);
+}
+
 async function flushQueue() {
     const q = getQueue();
     if (q.length === 0) return;
@@ -302,6 +468,13 @@ async function flushQueue() {
             credentials: 'include'
         });
 
+        if (res.status === 409) {
+            saveQueue([]);
+            markAlreadyPosted();
+            showToast('✓ Telemetria deste ciclo já registrada', 'var(--ok)');
+            return;
+        }
+
         // Validação estrita: exige HTTP 201 + JSON assinado
         if (res.status !== 201) {
             throw new Error(`HTTP ${res.status}`);
@@ -310,7 +483,8 @@ async function flushQueue() {
         const data = await res.json();
         if (data && data.ack === 'BAQUARA_TELEMETRY_OK') {
             saveQueue([]);
-            showToast(`Sincronizado (${data.saved})`);
+            markAlreadyPosted();
+            showToast(`✓ Sincronizado (${data.saved})`);
         } else {
             throw new Error('Assinatura JSON inválida');
         }
@@ -321,6 +495,7 @@ async function flushQueue() {
 
 document.getElementById('telemetry-form').addEventListener('submit', async (e) => {
     e.preventDefault();
+    if (document.getElementById('submit-btn')?.disabled) return;
 
     const now = new Date();
     const tzOffset = -now.getTimezoneOffset();
@@ -348,9 +523,6 @@ document.getElementById('telemetry-form').addEventListener('submit', async (e) =
     const q = getQueue();
     q.push(entry);
     saveQueue(q);
-
-    document.getElementById('recado').value = '';
-    document.getElementById('apagao').checked = false;
 
     await flushQueue();
 });
@@ -389,4 +561,3 @@ window.addEventListener('load', () => {
 </script>
 </body>
 </html>
-
