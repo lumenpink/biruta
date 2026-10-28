@@ -1,0 +1,20 @@
+{
+    auto_https off
+    admin off
+}
+
+:8080 {
+    root * /app
+    encode zstd gzip
+
+    # Bloqueio estrito de acesso direto ao vault e dotfiles
+    @blocked {
+        path /vault/* /vault
+        path /.*
+    }
+    respond @blocked 403
+
+    php_server {
+        index index.php
+    }
+}

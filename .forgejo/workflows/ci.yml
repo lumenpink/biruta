@@ -1,16 +1,23 @@
-name: CI
+name: CI & Sovereign CD
 
 on:
   push:
-    branches: [main]
+    branches: ["main", "develop"]
+    tags: ["v*"]
   pull_request:
+    branches: ["main", "develop"]
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
 
 jobs:
-  check-and-test:
-    name: "PHP Tests & GOST Audit"
+  test:
+    name: "PHP — Tests & Lint"
     runs-on: native
     steps:
-      - uses: actions/checkout@v4
+      - name: "Checkout"
+        uses: actions/checkout@v4
 
       - name: "PHP Syntax Check"
         run: php -l index.php
@@ -26,3 +33,48 @@ jobs:
           if command -v cccp >/dev/null 2>&1; then
             cccp check --strict
           fi
+
+  build-and-deploy-docker:
+    name: "Container — Build & Sovereign CD (obizero)"
+    runs-on: native
+    needs: [test]
+    if: (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v')) && github.event_name == 'push'
+    steps:
+      - name: "Checkout"
+        uses: actions/checkout@v4
+
+      - name: "Build Docker Image"
+        run: |
+          OLD_IMAGE_ID=$(docker inspect --format='{{.Id}}' biruta:latest 2>/dev/null || true)
+          echo "OLD_IMAGE_ID=$OLD_IMAGE_ID" >> $GITHUB_ENV
+          docker build -t biruta:latest -f ./Dockerfile .
+
+      - name: "Deploy to obizero"
+        run: |
+          echo "-> Atualizando container biruta na stack local..."
+          docker compose -f /home/lumen/stacks/biruta/compose.yaml up -d --no-build biruta
+
+          echo "-> Verificando estabilidade do container biruta (polling 15s)..."
+          SUCCESS=0
+          for i in $(seq 1 15); do
+            STATUS=$(docker inspect --format='{{.State.Status}}' biruta 2>/dev/null || echo 'unknown')
+            if [ "$STATUS" = 'running' ]; then
+              echo "  [PASS] Container biruta ativo e saudável (tentativa $i/15)."
+              SUCCESS=1
+              break
+            fi
+            sleep 1
+          done
+
+          if [ $SUCCESS -ne 1 ]; then
+            echo '✘ [FALHA] Container biruta não estabilizou! Acionando Rollback...'
+            if [ -n "$OLD_IMAGE_ID" ]; then
+              docker tag "$OLD_IMAGE_ID" biruta:latest
+              docker compose -f /home/lumen/stacks/biruta/compose.yaml up -d --no-build biruta
+              echo '✔ Rollback concluído.'
+            fi
+            exit 1
+          fi
+
+          echo '-> Limpando camadas órfãs...'
+          docker image prune -f
