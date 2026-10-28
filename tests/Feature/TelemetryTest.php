@@ -2,6 +2,15 @@
 
 declare(strict_types=1);
 
+it('serve o ícone SVG do PWA com headers corretos', function () {
+    $res = $this->request('GET', '/?icon=1');
+
+    expect($res['status'])->toBe(200)
+        ->and($res['body'])->toContain('<svg xmlns="http://www.w3.org/2000/svg"')
+        ->and($res['body'])->toContain('viewBox="0 0 100 100"')
+        ->and($res['body'])->toContain('fill="#ec4899"');
+});
+
 it('serve o manifesto PWA com os parâmetros corretos', function () {
     $res = $this->request('GET', '/?manifest=1');
 
@@ -9,27 +18,42 @@ it('serve o manifesto PWA com os parâmetros corretos', function () {
 
     $manifest = json_decode($res['body'], true);
     expect($manifest)->toBeArray()
-        ->and($manifest['name'])->toBe('Telemetria')
-        ->and($manifest['short_name'])->toBe('Telemetria')
+        ->and($manifest['id'])->toBe('/?source=pwa')
+        ->and($manifest['name'])->toBe('Biruta Telemetria')
+        ->and($manifest['short_name'])->toBe('Biruta')
         ->and($manifest['display'])->toBe('standalone')
-        ->and($manifest['icons'])->toHaveCount(1);
+        ->and($manifest['start_url'])->toBe('./')
+        ->and($manifest['scope'])->toBe('./')
+        ->and($manifest['icons'])->toHaveCount(1)
+        ->and($manifest['icons'][0]['src'])->toBe('?icon=1')
+        ->and($manifest['icons'][0]['purpose'])->toBe('any maskable');
 });
 
-it('serve o service worker para suporte offline-first', function () {
+it('serve o service worker com ciclo completo e precache', function () {
     $res = $this->request('GET', '/?sw=1');
 
     expect($res['status'])->toBe(200)
-        ->and($res['body'])->toContain("const CACHE = 'telemetria-v2';")
+        ->and($res['body'])->toContain("const CACHE = 'biruta-v")
         ->and($res['body'])->toContain("self.addEventListener('install'")
+        ->and($res['body'])->toContain("'?manifest=1'")
+        ->and($res['body'])->toContain("'?icon=1'")
+        ->and($res['body'])->toContain("self.addEventListener('activate'")
+        ->and($res['body'])->toContain("self.clients.claim()")
         ->and($res['body'])->toContain("self.addEventListener('fetch'");
 });
 
-it('renderiza a interface web e formulário de telemetria', function () {
+it('renderiza a interface web com metatags de PWA e suporte a instalacao', function () {
     $res = $this->request('GET', '/');
 
     expect($res['status'])->toBe(200)
         ->and($res['body'])->toContain('<!DOCTYPE html>')
-        ->and($res['body'])->toContain('<title>Telemetria</title>')
+        ->and($res['body'])->toContain('<title>Biruta — Telemetria</title>')
+        ->and($res['body'])->toContain('rel="manifest" href="?manifest=1" crossorigin="use-credentials"')
+        ->and($res['body'])->toContain('rel="icon" type="image/svg+xml" href="?icon=1"')
+        ->and($res['body'])->toContain('rel="apple-touch-icon" href="?icon=1"')
+        ->and($res['body'])->toContain('name="mobile-web-app-capable" content="yes"')
+        ->and($res['body'])->toContain('name="apple-mobile-web-app-capable" content="yes"')
+        ->and($res['body'])->toContain('beforeinstallprompt')
         ->and($res['body'])->toContain('id="neblina"')
         ->and($res['body'])->toContain('id="pilota_remota"')
         ->and($res['body'])->toContain('id="recado"');

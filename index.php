@@ -12,37 +12,81 @@ if (!is_dir(VAULT_DIR)) {
     mkdir(VAULT_DIR, 0755, true);
 }
 
-// 1. Manifesto PWA
-if (isset($_GET['manifest'])) {
-    header('Content-Type: application/manifest+json');
-    echo json_encode([
-        'name' => 'Telemetria',
-        'short_name' => 'Telemetria',
-        'start_url' => './',
-        'display' => 'standalone',
-        'background_color' => '#0d1117',
-        'theme_color' => '#0d1117',
-        'icons' => [[
-            'src' => 'data:image/svg+xml,<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100"><rect width="100" height="100" rx="20" fill="%23ec4899"/><path d="M20 50 L40 50 L50 20 L60 80 L70 50 L80 50" stroke="white" stroke-width="8" fill="none"/></svg>',
-            'sizes' => '192x192',
-            'type' => 'image/svg+xml'
-        ]]
-    ]);
+// 1. Ícone PWA (SVG nativo com cache longo)
+if (isset($_GET['icon'])) {
+    header('Content-Type: image/svg+xml; charset=utf-8');
+    header('Cache-Control: public, max-age=604800');
+    echo '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100"><rect width="100" height="100" rx="20" fill="#ec4899"/><path d="M20 50 L40 50 L50 20 L60 80 L70 50 L80 50" stroke="white" stroke-width="8" fill="none"/></svg>';
     exit;
 }
 
-// 2. Service Worker (Offline-first)
+// 2. Manifesto PWA
+if (isset($_GET['manifest'])) {
+    header('Content-Type: application/manifest+json; charset=utf-8');
+    header('Cache-Control: public, max-age=3600');
+    echo json_encode([
+        'id' => '/?source=pwa',
+        'name' => 'Biruta Telemetria',
+        'short_name' => 'Biruta',
+        'description' => 'Telemetria pessoal e ingestão para Obsidian Vault',
+        'start_url' => './',
+        'scope' => './',
+        'display' => 'standalone',
+        'orientation' => 'portrait',
+        'background_color' => '#0d1117',
+        'theme_color' => '#0d1117',
+        'icons' => [
+            [
+                'src' => '?icon=1',
+                'sizes' => '192x192 512x512',
+                'type' => 'image/svg+xml',
+                'purpose' => 'any maskable'
+            ]
+        ]
+    ], JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE);
+    exit;
+}
+
+// 3. Service Worker (Offline-first com Stale-While-Revalidate & Ciclo Completo)
 if (isset($_GET['sw'])) {
-    header('Content-Type: application/javascript');
+    header('Content-Type: application/javascript; charset=utf-8');
+    header('Service-Worker-Allowed: /');
     ?>
-    const CACHE = 'telemetria-v2';
+    const CACHE = 'biruta-v1';
+    const PRECACHE_URLS = ['./', '?manifest=1', '?icon=1'];
+
     self.addEventListener('install', e => {
-        e.waitUntil(caches.open(CACHE).then(c => c.addAll(['./'])));
-        self.skipWaiting();
+        e.waitUntil(
+            caches.open(CACHE)
+                .then(c => c.addAll(PRECACHE_URLS))
+                .then(() => self.skipWaiting())
+        );
     });
+
+    self.addEventListener('activate', e => {
+        e.waitUntil(
+            caches.keys().then(keys => Promise.all(
+                keys.filter(k => k !== CACHE).map(k => caches.delete(k))
+            )).then(() => self.clients.claim())
+        );
+    });
+
     self.addEventListener('fetch', e => {
         if (e.request.method !== 'GET') return;
-        e.respondWith(fetch(e.request).catch(() => caches.match('./')));
+        e.respondWith(
+            caches.match(e.request).then(cached => {
+                const networkFetch = fetch(e.request)
+                    .then(res => {
+                        if (res && res.status === 200) {
+                            const clone = res.clone();
+                            caches.open(CACHE).then(c => c.put(e.request, clone));
+                        }
+                        return res;
+                    })
+                    .catch(() => cached || caches.match('./'));
+                return cached || networkFetch;
+            })
+        );
     });
     <?php
     exit;
@@ -116,9 +160,15 @@ if (($_SERVER['REQUEST_METHOD'] ?? 'GET') === 'POST') {
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
-    <title>Telemetria</title>
-    <link rel="manifest" href="?manifest=1">
+    <title>Biruta — Telemetria</title>
+    <link rel="manifest" href="?manifest=1" crossorigin="use-credentials">
+    <link rel="icon" type="image/svg+xml" href="?icon=1">
+    <link rel="apple-touch-icon" href="?icon=1">
     <meta name="theme-color" content="#0d1117">
+    <meta name="mobile-web-app-capable" content="yes">
+    <meta name="apple-mobile-web-app-capable" content="yes">
+    <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+    <meta name="apple-mobile-web-app-title" content="Biruta">
     <style>
         :root {
             --bg: #0d1117;
@@ -152,7 +202,10 @@ if (($_SERVER['REQUEST_METHOD'] ?? 'GET') === 'POST') {
 
 <header>
     <h1>TELEMETRIA</h1>
-    <span id="queue-badge">Fila: 0</span>
+    <div style="display: flex; gap: 8px; align-items: center;">
+        <button id="install-btn" type="button" style="display: none; padding: 4px 8px; font-size: 0.75rem; width: auto; background: var(--card); border: 1px solid var(--accent); color: var(--accent); border-radius: 4px;">Instalar App</button>
+        <span id="queue-badge">Fila: 0</span>
+    </div>
 </header>
 
 <form id="telemetry-form">
@@ -302,12 +355,35 @@ document.getElementById('telemetry-form').addEventListener('submit', async (e) =
     await flushQueue();
 });
 
+let deferredPrompt;
+const installBtn = document.getElementById('install-btn');
+
+window.addEventListener('beforeinstallprompt', e => {
+    e.preventDefault();
+    deferredPrompt = e;
+    if (installBtn) {
+        installBtn.style.display = 'inline-block';
+    }
+});
+
+if (installBtn) {
+    installBtn.addEventListener('click', async () => {
+        if (!deferredPrompt) return;
+        deferredPrompt.prompt();
+        const { outcome } = await deferredPrompt.userChoice;
+        if (outcome === 'accepted') {
+            installBtn.style.display = 'none';
+        }
+        deferredPrompt = null;
+    });
+}
+
 window.addEventListener('online', flushQueue);
 window.addEventListener('load', () => {
     saveQueue(getQueue());
     flushQueue();
     if ('serviceWorker' in navigator) {
-        navigator.serviceWorker.register('?sw=1');
+        navigator.serviceWorker.register('?sw=1', { scope: './' });
     }
 });
 </script>
